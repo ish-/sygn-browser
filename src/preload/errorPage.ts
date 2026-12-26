@@ -7,7 +7,7 @@ import type { LoadErrorInfo, CertificateErrorInfo } from '../main/loadErrors';
 // Chromium commits an empty chrome-error://chromewebdata/ document under the failed URL, and this
 // preload runs in it like in any page. No page script and no content script runs there, so the
 // page is drawn straight into that document. Reload retries the failed URL; a refused certificate
-// can be accepted for this run ('load-error:proceed'), as Chrome's "Proceed (unsafe)" does.
+// can be accepted for 7 days ('load-error:proceed'), as Chrome's "Proceed (unsafe)" does.
 // ---------------------------------------------------------------------------
 
 const MAC = process.platform === 'darwin';

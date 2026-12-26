@@ -3,8 +3,14 @@
  * answered by the dialog stub.
  */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
 import * as http from 'node:http';
+import * as https from 'node:https';
 import type { AddressInfo } from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { launch, type App } from './lib/app.ts';
 import { html, TestServer } from './lib/server.ts';
@@ -66,6 +72,87 @@ describe('load errors', () => {
     assert.match(text, new RegExp(`127\\.0\\.0\\.1:${closedPort} refused to connect\\.`));
     const visits = await app.inOverlay((u) => (window as any).browserAPI.historySearch(u), url);
     assert.deepEqual(visits.filter((v: any) => v.url === url), []);
+  });
+});
+
+describe('refused certificates', () => {
+  /** Two servers with one self-signed certificate, and a third with another, each on a port of localhost. */
+  let ports: { first: number; second: number; other: number };
+  const servers: https.Server[] = [];
+
+  async function serve(name: string, cert: { key: Buffer; cert: Buffer }): Promise<number> {
+    const s = https.createServer(cert, (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html', 'access-control-allow-origin': '*' });
+      res.end(html(name));
+    });
+    s.on('upgrade', (req, socket) => {
+      const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      socket.on('error', () => {});
+    });
+    await new Promise<void>((r) => s.listen(0, 'localhost', r));
+    s.unref();
+    servers.push(s);
+    return (s.address() as AddressInfo).port;
+  }
+
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sygn-e2e-cert-'));
+    const make = (name: string) => {
+      const [key, cert] = [path.join(dir, `${name}.key`), path.join(dir, `${name}.pem`)];
+      execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '30', '-subj', `/CN=${name}`,
+        '-addext', 'subjectAltName=DNS:localhost', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+      return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
+    };
+    const [one, two] = [make('one'), make('two')];
+    fs.rmSync(dir, { recursive: true });
+    ports = { first: await serve('first', one), second: await serve('second', one), other: await serve('other', two) };
+  });
+
+  after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } });
+
+  const url = (port: number) => `https://localhost:${port}/`;
+  const titleOf = (t: string) => app.eval((ctx, t) => ctx.wc(t)!.getTitle(), t);
+  const refused = (t: string) => app.poll(async () => /Your connection is not private/.test(await app.pageText(t)), { what: 'the certificate warning' });
+  const reach = (t: string, port: number) => app.inTab(t, async (port) => ({
+    fetch: await fetch(`https://localhost:${port}/`).then(() => true, () => false),
+    socket: await new Promise<boolean>((done) => {
+      const ws = new WebSocket(`wss://localhost:${port}/`);
+      ws.onopen = () => { ws.close(); done(true); };
+      ws.onerror = () => done(false);
+    }),
+  }), port);
+
+  test('Proceed accepts it on every port of the host, that certificate alone, until the data is cleared', async () => {
+    const t = await app.eval((ctx, url) => ctx.mgr().openTab(url) as string, url(ports.first));
+    await refused(t);
+    // Advanced has the focus; the next button is Proceed. A page not a frame old may drop a key: again until it is in.
+    await app.press(t, 'Space');
+    await app.poll(async () => {
+      if (await titleOf(t) === 'first') return true;
+      await app.press(t, 'Tab');
+      await app.press(t, 'Space');
+      return false;
+    }, { what: 'the page after Proceed' });
+
+    assert.deepEqual(await reach(t, ports.second), { fetch: true, socket: true }, 'the same certificate on another port');
+    assert.deepEqual(await reach(t, ports.other), { fetch: false, socket: false }, 'another certificate of the host');
+    const t2 = await app.eval((ctx, url) => ctx.mgr().openTab(url) as string, url(ports.other));
+    await refused(t2);
+
+    const kept = app.readProfileJson<any[]>('certificate-exceptions.json')!;
+    assert.equal(kept.length, 1);
+    assert.equal(kept[0].host, 'localhost');
+    assert.equal(kept[0].error, 'net::ERR_CERT_AUTHORITY_INVALID');
+    assert.ok(Math.abs(kept[0].until - Date.now() - 7 * 86400_000) < 60_000, 'for 7 days');
+
+    app = await app.restart();
+    home = (await app.state()).openOrder[0];
+    const t3 = await app.openTab(url(ports.second));
+    assert.equal(await titleOf(t3), 'second', 'after a restart');
+
+    await app.inOverlay(() => (window as any).browserAPI.settingsClearBrowsingData());
+    await app.poll(async () => app.readProfileJson<any[]>('certificate-exceptions.json')!.length === 0, { what: 'the exceptions to go' });
   });
 });
 

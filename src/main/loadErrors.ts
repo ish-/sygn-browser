@@ -1,4 +1,6 @@
-import { ipcMain, net, Session, WebContents } from 'electron';
+import { app, ipcMain, net, Session, WebContents } from 'electron';
+import path from 'path';
+import { CertExceptions } from './certExceptions';
 import { shortcut } from './titleBarPage';
 
 /**
@@ -12,10 +14,10 @@ import { shortcut } from './titleBarPage';
  * ('load-error:get').
  *
  * Electron refuses every invalid certificate ('certificate-error'). The error page of a refused
- * main-frame certificate offers to proceed: that adds an exception for the host, that certificate
- * and that error, kept in memory until quit, and reloads. Subframes and subresources with an
- * invalid certificate are refused unless their host has such an exception. A host under HSTS gets
- * no way past the error, as in Chrome (hstsApplies).
+ * main-frame certificate offers to proceed: that adds an exception for the host (any port of it),
+ * that certificate and that error, for 7 days and over restarts, as Chrome does (certExceptions.ts),
+ * and reloads. Subframes and subresources with an invalid certificate are refused unless their host
+ * has such an exception. A host under HSTS gets no way past the error, as in Chrome (hstsApplies).
  */
 
 /** What the error page shows. Sent to preload-tab. */
@@ -35,7 +37,7 @@ export interface LoadErrorInfo {
 export interface CertificateErrorInfo {
   /** As Chromium names it, as net::ERR_CERT_AUTHORITY_INVALID. */
   error: string;
-  /** Host (with the port, if any) the certificate was presented for. */
+  /** Host name the certificate was presented for, without the port. */
   host: string;
   /** Common names of the certificate's subject and issuer. */
   subject: string;
@@ -63,8 +65,8 @@ const complete = new WeakMap<LoadErrorInfo, Promise<LoadErrorInfo>>();
 const refused = new WeakMap<WebContents, CertificateErrorInfo & { url: string }>();
 /** An error page that asked before main saw its did-fail-load. */
 const waiting = new WeakMap<WebContents, (info: LoadErrorInfo) => void>();
-/** Certificates the user chose to proceed with: host|fingerprint|error. Until quit. */
-const exceptions = new Set<string>();
+/** Certificates the user chose to proceed with. */
+const exceptions = new CertExceptions(path.join(app.getPath('userData'), 'certificate-exceptions.json'));
 
 /** How long an error page waits for its did-fail-load. */
 const WAIT_MS = 2000;
@@ -107,9 +109,13 @@ function hstsApplies(ses: Session, hostname: string): Promise<boolean> {
 }
 
 const hostOf = (url: string) => {
-  try { return new URL(url).host; } catch { return ''; }
+  try { return new URL(url).hostname; } catch { return ''; }
 };
-const exceptionKey = (host: string, fingerprint: string, error: string) => `${host}|${fingerprint}|${error}`;
+
+/** "Clear all browsing data" and clearDataOnExit. */
+export function clearCertExceptions(): void {
+  exceptions.clear();
+}
 
 /** Whether the tab shows an error page (its title is then not a page to keep in history). */
 export function showsLoadError(wc: WebContents): boolean {
@@ -129,7 +135,7 @@ export function watchLoadErrors(wc: WebContents, onFailed: () => void): void {
     // a SIGSEGV of the whole browser (Electron 45.8, App::AllowCertificateError).
     const callback = (allow: boolean) => setImmediate(() => cb(allow));
     const host = hostOf(url);
-    if (exceptions.has(exceptionKey(host, certificate.fingerprint, error))) {
+    if (exceptions.has(host, certificate.fingerprint, error)) {
       callback(true);
       return;
     }
@@ -162,9 +168,7 @@ export function watchLoadErrors(wc: WebContents, onFailed: () => void): void {
     if (cert && cert.url === url) {
       const { url: _url, ...certificate } = cert;
       info.certificate = certificate;
-      let hostname = '';
-      try { hostname = new URL(url).hostname; } catch {}
-      checked = hstsApplies(wc.session, hostname).then((hsts) => {
+      checked = hstsApplies(wc.session, certificate.host).then((hsts) => {
         certificate.hsts = hsts;
         return info;
       });
@@ -201,7 +205,7 @@ export function setupLoadErrors(): void {
   ipcMain.on('load-error:proceed', (event) => {
     const cert = errors.get(event.sender)?.certificate;
     if (!cert || cert.hsts !== false) return;
-    exceptions.add(exceptionKey(cert.host, cert.fingerprint, cert.error));
+    exceptions.add(cert.host, cert.fingerprint, cert.error);
     console.log(`[LoadErrors] proceeding to ${cert.host} despite ${cert.error}`);
     event.sender.reload();
   });

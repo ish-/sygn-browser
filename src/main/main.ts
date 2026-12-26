@@ -48,7 +48,7 @@ import { setupTdTextures } from './tdTextures';
 import { useChromeUserAgent } from './userAgent';
 import { setupDrmNotice } from './drmNotice';
 import { setupPasskeyRequests } from './passkeyRequests';
-import { setupLoadErrors } from './loadErrors';
+import { setupLoadErrors, clearCertExceptions } from './loadErrors';
 import { writeFileAtomic } from './writeFileAtomic';
 import { loadClosedTabs, onReopenWindow, onReopenSpace, pushClosed, flushClosedTabs, clearClosedTabs } from './closedTabs';
 import { migrateSearchSettings, normalizeSearchSettings, searchEnginesInfo } from './searchEngines';
@@ -1383,6 +1383,7 @@ ipcMain.on('settings:clear-browsing-data', async () => {
     clearDownloads();
     clearArchivedTabs();
     clearClosedTabs();
+    clearCertExceptions();
     console.log('[Main] Browsing data cleared.');
   } catch (err) {
     console.error('[Main] Failed to clear browsing data:', err);
@@ -1865,6 +1866,7 @@ async function finishBeforeQuit() {
     historyManager.clearAll();
     clearArchivedTabs(); // addresses and form contents; the downloads list clears itself in downloads.ts
     clearClosedTabs(); // the same, for ⌘⇧T
+    clearCertExceptions(); // hosts visited
     try {
       await session.defaultSession.clearStorageData();
       await session.defaultSession.clearCache();
