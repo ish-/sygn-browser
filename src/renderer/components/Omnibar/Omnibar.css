@@ -66,6 +66,26 @@
   @apply text-gray-500 shrink-0;
 }
 
+/* An open tab's row (src/renderer/search/omniboxTabs.ts): its icon, its space when it is another one, what Enter does */
+.Omnibar__favicon {
+  @apply w-4 h-4 object-contain;
+}
+
+/* Under a page's icon the tile follows the system theme, as in TabSwitcher.css */
+@media (prefers-color-scheme: light) {
+  .Omnibar__suggestion-icon:has(> .Omnibar__favicon) {
+    @apply bg-white/90;
+  }
+}
+
+.Omnibar__suggestion-space {
+  @apply text-sky-300/80;
+}
+
+.Omnibar__suggestion-switch {
+  @apply shrink-0 px-2 py-0.5 rounded-md bg-white/10 text-xs text-gray-300 whitespace-nowrap;
+}
+
 /* ─── Shortcuts (src/shared/searchEngines.ts, chrome.omnibox) ─── */
 
 /* The engine or extension the omnibar is in: left of the text, Backspace at the start leaves it */

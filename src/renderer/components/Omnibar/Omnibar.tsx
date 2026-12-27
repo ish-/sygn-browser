@@ -3,17 +3,19 @@ import { Search, Clock, ArrowUpRight, Puzzle, Globe, House, Settings, Download }
 import { Dynamic } from 'solid-js/web';
 import { PAGE_FIELDS, wordIndex, type Ranges } from '@/renderer/search/wordSearch';
 import { pageAddress } from '@/renderer/search/pageAddress';
+import { addressKey, openTabs, pageCandidates, tabKey, type OpenTab, type PageRow } from '@/renderer/search/omniboxTabs';
 import { DEFAULT_SEARCH, fileUrlOfPath, loadSearchEngines, resolveInput, resolveTyped } from '@/renderer/search/resolveInput';
 import { parseDescription, descriptionText, type DescriptionPart } from '@/renderer/search/omniboxDescription';
 import { internalPagesFor, type InternalPageName } from '@/renderer/search/internalPages';
 import {
-  TYPED_RELEVANCE, engineRelevance, extensionRelevance, historyRelevance, internalRelevance, preferHistory, rank, type Ranked,
+  TYPED_RELEVANCE, engineRelevance, extensionRelevance, internalRelevance, rank, type Ranked,
 } from '@/renderer/search/omniboxRank';
 import {
   MIXED_MIN_RUN, engineHome, engineHost, findKeyword, searchUrl, type EngineSuggestion, type ExtensionKeyword, type SearchEngine,
 } from '@/shared/searchEngines';
 import { PARTITION } from '@/renderer/components/Extensions/extensionActions';
-import type { OmniboxAnswer } from '@/preload/preload-ui';
+import { Favicon } from '@/renderer/components/Favicon/Favicon';
+import type { OmniboxAnswer, TabInfo } from '@/preload/preload-ui';
 import './Omnibar.css';
 
 interface HistoryEntry {
@@ -37,9 +39,9 @@ interface Suggestion {
   /**
    * `keyword`: an engine's search; `extension`: an extension's row, the first one the typed text;
    * `suggest`: a search the engine suggested (src/main/searchSuggest.ts); `site`: a site it suggested;
-   * `internal`: a browser:// page (internalPages.ts).
+   * `internal`: a browser:// page (internalPages.ts); `tab`: a page open in a tab (omniboxTabs.ts).
    */
-  type: 'history' | 'search' | 'keyword' | 'extension' | 'suggest' | 'site' | 'internal';
+  type: 'history' | 'tab' | 'search' | 'keyword' | 'extension' | 'suggest' | 'site' | 'internal';
   title: string;
   url: string;
   matchIndices?: { title?: Ranges; url?: Ranges };
@@ -53,6 +55,8 @@ interface Suggestion {
   content?: string;
   /** A browser:// page's name, for its icon. */
   page?: InternalPageName;
+  /** The tab the row switches to. */
+  tab?: OpenTab;
 }
 
 const PAGE_ICONS: Record<InternalPageName, typeof Globe> = {
@@ -78,6 +82,23 @@ const isMac = navigator.platform.startsWith('Mac');
 /** ⌘ on macOS, Ctrl elsewhere, held with Enter or a click: open in a background tab. */
 const wantsBackground = (e: KeyboardEvent | MouseEvent) => (isMac ? e.metaKey : e.ctrlKey);
 
+/** ⌥ (Alt) held with Enter or a click: a new tab, also for a page that is open in one. */
+const wantsNewTab = (e: KeyboardEvent | MouseEvent) => e.altKey;
+
+/** The row of an open tab, `ranges` the matches in its title and address. */
+const tabRow = (tab: OpenTab, ranges?: Ranges[]): Suggestion => ({
+  type: 'tab',
+  title: tab.title || pageAddress(tab.url),
+  url: tab.url,
+  tab,
+  // Without a title the address stands in for it: the ranges are not its own.
+  matchIndices: { title: tab.title ? ranges?.[0] : undefined, url: ranges?.[1] },
+});
+
+/** The same tabs at the same pages, whatever else changed: a title that ticks must not redraw the rows under the pointer. */
+const samePages = (a: TabInfo[], b: TabInfo[]) =>
+  a.length === b.length && a.every((t, i) => t.id === b[i].id && t.url === b[i].url && t.active === b[i].active);
+
 const keywordName = (k: Keyword) => (k.kind === 'engine' ? k.engine.name : k.ext.name);
 const keywordWord = (k: Keyword) => (k.kind === 'engine' ? k.engine.keyword : k.ext.keyword);
 const extensionIcon = (id: string) =>
@@ -93,11 +114,13 @@ function ExtensionIcon(props: { id: string }) {
   );
 }
 
-export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'current-tab' }) {
+export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'current-tab', tabs: TabInfo[] }) {
   const [inputUrl, setInputUrl] = createSignal(props.initialUrl || '');
   const [suggestions, setSuggestions] = createSignal<Suggestion[]>([]);
   const [selectedIndex, setSelectedIndex] = createSignal(-1);
   const [historyEntries, setHistoryEntries] = createSignal<HistoryEntry[]>([]);
+  /** The tabs of the other spaces (src/main/spaces.ts), asked once. */
+  const [otherSpaces, setOtherSpaces] = createSignal<OpenTab[]>([]);
   const [search, setSearch] = createSignal(DEFAULT_SEARCH);
   const [keyword, setKeyword] = createSignal<Keyword | null>(null);
   /** An extension's setDefaultSuggestion, and its latest suggestions. */
@@ -187,6 +210,10 @@ export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'curr
         setHistoryEntries(entries);
       });
     }
+
+    window.browserAPI?.spacesTabs?.().then((list) => setOtherSpaces(list.map((t) => ({
+      id: t.id, title: t.title, url: t.url, favicon: t.favicon, otherSpace: { name: t.spaceName, icon: t.spaceIcon },
+    }))), () => {});
 
     loadSearchEngines(setSearch);
   });
@@ -295,7 +322,9 @@ export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'curr
       const relevance = engineRelevance(s.relevance, i);
       if (s.url) {
         if (!fresh) return;
-        rows.push({ key: `url:${s.url}`, relevance, row: { type: 'site', title: s.title ?? pageAddress(s.url), url: s.url, detail: pageAddress(s.url) } });
+        const tab = open().byAddress.get(addressKey(s.url));
+        if (tab) rows.push({ key: tabKey(tab), relevance, row: tabRow(tab) });
+        else rows.push({ key: `url:${s.url}`, relevance, row: { type: 'site', title: s.title ?? pageAddress(s.url), url: s.url, detail: pageAddress(s.url) } });
       } else if (s.text.toLowerCase() !== q && (fresh || s.text.toLowerCase().startsWith(q))) {
         const url = searchUrl(engine.url, s.text);
         rows.push({ key: `search:${url}`, relevance, row: { type: 'suggest', title: s.text, url, typed: query } });
@@ -305,6 +334,16 @@ export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'curr
   };
 
   const index = createMemo(() => wordIndex(historyEntries(), PAGE_FIELDS));
+
+  // The open tabs a new tab would double (omniboxTabs.ts): not the one in front, which a switch
+  // would only show again. None in ⌘L, which changes the address of the tab in front.
+  const ownTabs = createMemo(() => props.tabs, [], { equals: samePages });
+  const open = createMemo(() => (props.intent === 'current-tab' ? openTabs([], []) : openTabs(ownTabs().filter((t) => !t.active), otherSpaces())));
+  const tabIndex = createMemo(() => wordIndex(open().list, PAGE_FIELDS));
+
+  const pageRow = ({ page, tab, ranges }: PageRow<HistoryEntry>): Suggestion => (tab
+    ? tabRow(tab, ranges)
+    : { type: 'history', title: page.title, url: page.url, matchIndices: { title: ranges?.[0], url: ranges?.[1] } });
 
   /** The shortcut the text is, for the Tab hint. */
   const tabHint = createMemo(() => (keyword() ? null : keywordFor(inputUrl())));
@@ -372,21 +411,13 @@ export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'curr
 
     // One order for every row (omniboxRank.ts): the first is what Enter takes, the Search row or a
     // page whose address starts with the text; the rest by relevance, re-sorted as answers come.
-    const now = Date.now();
-    const terms = new Set(query.toLowerCase().split(/\s+/)).size;
-    const historyUrls = new Set<string>();
-    const pages: Array<Ranked<Suggestion> & { inline?: number }> = [];
-    for (const r of index().search(query, HISTORY_CANDIDATES)) {
-      if (historyUrls.has(r.item.url)) continue;
-      historyUrls.add(r.item.url);
-      pages.push({
-        key: `url:${r.item.url}`,
-        ...historyRelevance(r.item, r.score, terms, query, now),
-        row: { type: 'history', title: r.item.title, url: r.item.url, matchIndices: { title: r.ranges[0], url: r.ranges[1] } },
-      });
-    }
-    preferHistory(pages);
-    const candidates: Ranked<Suggestion>[] = [...pages];
+    const history = index().search(query, HISTORY_CANDIDATES);
+    const historyUrls = new Set(history.map((r) => r.item.url));
+    const typed = resolveTyped(query, search(), window.browserAPI?.homeDir());
+    const candidates: Ranked<Suggestion>[] = pageCandidates(
+      { query, typedUrl: typed.engine ? undefined : typed.url, now: Date.now() },
+      history, tabIndex().search(query), open(),
+    ).map((c) => ({ ...c, row: pageRow(c.row) }));
 
     candidates.push({
       key: 'typed',
@@ -433,11 +464,11 @@ export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'curr
       }
     }
 
-    // The engine's: a site that history has raises that page instead (same key, the higher relevance).
+    // The engine's: a site that history or an open tab has raises that row instead (same key, the higher relevance).
     const target = suggestTarget();
     if (target) {
       for (const c of engineRows(target.engine, query)) {
-        const page = c.row.type === 'site' && candidates.find((h) => h.key === c.key);
+        const page = c.row.type !== 'suggest' && candidates.find((h) => h.key === c.key);
         if (page) page.relevance = Math.max(page.relevance, c.relevance);
         else candidates.push(c);
       }
@@ -470,15 +501,25 @@ export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'curr
     setSuggestions([]);
   };
 
-  /** Enter or a click on a row; with ⌘ (Ctrl), or a middle click, in a background tab. */
-  const choose = (sug: Suggestion | undefined, background = false) => {
+  /**
+   * Enter or a click on a row; with ⌘ (Ctrl), or a middle click, in a background tab. An open tab's
+   * row switches to it, unless a tab is asked for: a background one, or with ⌥ (`newTab`) one in front.
+   */
+  const choose = (sug: Suggestion | undefined, background = false, newTab = false) => {
+    if (sug?.tab && !background && !newTab) {
+      if (sug.tab.otherSpace) window.browserAPI?.tasksOpen(sug.tab.id);
+      else window.browserAPI?.switchTab(sug.tab.id);
+      setInputUrl('');
+      setSuggestions([]);
+      return;
+    }
     const k = keyword();
     const extensionId = k?.kind === 'extension' ? k.ext.extensionId : sug?.type === 'extension' ? sug.extensionId : undefined;
     if (extensionId) {
       entered = extensionId;
       const intent = background ? 'background-tab' : props.intent ?? 'new-tab';
       window.browserAPI?.omniboxEnter?.(extensionId, sug?.content ?? inputUrl(), intent);
-    } else if (sug?.type === 'history' || sug?.type === 'keyword' || sug?.type === 'suggest' || sug?.type === 'site' || sug?.type === 'internal') {
+    } else if (sug?.type === 'history' || sug?.type === 'tab' || sug?.type === 'keyword' || sug?.type === 'suggest' || sug?.type === 'site' || sug?.type === 'internal') {
       submit(sug.url, true, background);
     } else {
       submit(inputUrl(), false, background);
@@ -519,7 +560,7 @@ export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'curr
         e.preventDefault();
         // Autocomplete from selected suggestion
         const idx = selectedIndex();
-        if (idx >= 0 && idx < sugs.length && (sugs[idx].type === 'history' || sugs[idx].type === 'site' || sugs[idx].type === 'internal')) {
+        if (idx >= 0 && idx < sugs.length && (sugs[idx].type === 'history' || sugs[idx].type === 'tab' || sugs[idx].type === 'site' || sugs[idx].type === 'internal')) {
           setInputUrl(pageAddress(sugs[idx].url));
         } else if (idx >= 0 && idx < sugs.length && sugs[idx].type === 'suggest') {
           // A suggested search becomes the text, to go on typing
@@ -532,7 +573,7 @@ export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'curr
       } else if (e.key === 'Enter') {
         e.preventDefault();
         const idx = selectedIndex();
-        choose(idx >= 0 && idx < sugs.length ? sugs[idx] : undefined, wantsBackground(e));
+        choose(idx >= 0 && idx < sugs.length ? sugs[idx] : undefined, wantsBackground(e), wantsNewTab(e));
       }
     };
 
@@ -584,6 +625,7 @@ export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'curr
 
   const RowIcon = (props: { sug: Suggestion }) => {
     if (props.sug.extensionId) return <ExtensionIcon id={props.sug.extensionId} />;
+    if (props.sug.tab) return <Favicon class="Omnibar__favicon" src={props.sug.tab.favicon} url={props.sug.url} />;
     if (props.sug.page) return <Dynamic component={PAGE_ICONS[props.sug.page]} size={14} />;
     if (props.sug.type === 'site') return <Globe size={14} />;
     return props.sug.type === 'history' ? <Clock size={14} /> : <Search size={14} />;
@@ -628,7 +670,7 @@ export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'curr
               <li
                 class={`Omnibar__suggestion ${index() === selectedIndex() ? '--selected' : ''}`}
                 title={sug.parts && !sug.title ? descriptionText(sug.parts) : undefined}
-                onClick={(e) => choose(sug, wantsBackground(e))}
+                onClick={(e) => choose(sug, wantsBackground(e), wantsNewTab(e))}
                 // Middle click: a background tab, without the page's autoscroll
                 onMouseDown={(e) => e.button === 1 && e.preventDefault()}
                 onAuxClick={(e) => e.button === 1 && choose(sug, true)}
@@ -644,8 +686,11 @@ export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'curr
                       </Show>
                     </Show>
                   </span>
-                  <Show when={sug.type === 'history'}>
+                  <Show when={sug.type === 'history' || sug.tab}>
                     <span class="Omnibar__suggestion-url">
+                      <Show when={sug.tab?.otherSpace}>
+                        {(space) => <span class="Omnibar__suggestion-space">{space().icon ? `${space().icon} ` : ''}{space().name ?? 'Unnamed space'} · </span>}
+                      </Show>
                       <HighlightedText text={pageAddress(sug.url)} indices={sug.matchIndices?.url} />
                     </span>
                   </Show>
@@ -658,6 +703,9 @@ export function Omnibar(props: { initialUrl?: string, intent?: 'new-tab' | 'curr
                     <span class="Omnibar__suggestion-url">{sug.detail}</span>
                   </Show>
                 </div>
+                <Show when={sug.tab}>
+                  <span class="Omnibar__suggestion-switch" title={`${isMac ? '⌥' : 'Alt+'}Enter opens the page again in a new tab`}>Switch to Tab</span>
+                </Show>
                 <Show when={sug.type === 'history'}>
                   <ArrowUpRight class="Omnibar__suggestion-go" size={14} />
                 </Show>

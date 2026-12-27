@@ -147,6 +147,7 @@ export const hotkeyGroups = (): HotkeyGroup[] => [
       { keys: ['Tab'], label: 'Complete the URL from history' },
       { keys: ['Tab'], label: 'After a search engine shortcut (go, wi…): search with that engine' },
       { keys: ['CmdOrCtrl+Enter'], label: 'Omnibar: open in a background tab' },
+      { keys: ['Alt+Enter'], label: 'Omnibar: open in a new tab, even if the page is open' },
       { keys: ['/'], label: 'Search in the recent-tabs list' },
       { keys: [removeRowAccelerator(isMac)], label: 'Remove the selected extension' },
     ],

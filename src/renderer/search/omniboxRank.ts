@@ -1,11 +1,12 @@
 import { pageAddress } from './pageAddress';
 
 /**
- * One order for the omnibar's rows, whatever they come from: history, the Search row (what you
- * typed), the rows of extensions without a shortcut, and the search engine's suggestions. Every
- * row gets a relevance on Chrome's scale, as Chrome's providers do, so that Google's own
- * relevances (`google:suggestrelevance`, parseSuggestions) mean what they mean in Chrome: what you
- * typed as a search is 1300 there, its server suggestions mostly 550–1250.
+ * One order for the omnibar's rows, whatever they come from: history, the open tabs
+ * (omniboxTabs.ts), the Search row (what you typed), the rows of extensions without a shortcut,
+ * and the search engine's suggestions. Every row gets a relevance on Chrome's scale, as Chrome's
+ * providers do, so that Google's own relevances (`google:suggestrelevance`, parseSuggestions) mean
+ * what they mean in Chrome: what you typed as a search is 1300 there, its server suggestions
+ * mostly 550–1250.
  *
  * The first row is what Enter takes. As in Chrome, only a row whose effect shows in the input can
  * be it: the Search row, or the best page of history whose address starts with what is typed
@@ -84,6 +85,12 @@ export function preferHistory<T>(pages: Array<Ranked<T> & { inline?: number }>):
   best.canDefault = true;
 }
 
+/** An open tab at the very address typed: above any page the text only starts. */
+export const EXACT_TAB_RELEVANCE = 1450;
+/** At most this many open tabs go right below the Search row; Google's best suggestion there is 1250. */
+export const MAX_RAISED_TABS = 3;
+export const raisedTabRelevance = (index: number) => 1270 - 5 * index;
+
 /** An engine's suggestion: its own relevance (Google's), else by its place in the engine's list. */
 export const engineRelevance = (relevance: number | undefined, index: number) => relevance ?? 800 - 25 * index;
 
@@ -93,7 +100,7 @@ export const extensionRelevance = (index: number) => 850 - 30 * index;
 /**
  * A browser:// page (internalPages.ts): typed as its address (`browser://se`), above the Search
  * row and the one that may be first, as Chrome completes `chrome://se`; by its name ("sett"),
- * right below the Search row.
+ * below the Search row and the open tabs right under it.
  */
 export const internalRelevance = (address: boolean) => (address ? 1400 : 1250);
 

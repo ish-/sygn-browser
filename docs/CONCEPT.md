@@ -13,7 +13,7 @@ A keyboard-centric, distraction-free browser on Electron. The browser gets out o
 
 ## Key actions
 
-- **Omnibar (⌘T, ⌘L):** a URL, a search (with an engine's shortcut, e.g. `wi` for Wikipedia) or a page from history; in a new tab from ⌘T, in the current one from ⌘L.
+- **Omnibar (⌘T, ⌘L):** a URL, a search (with an engine's shortcut, e.g. `wi` for Wikipedia) or a page from history; in a new tab from ⌘T, in the current one from ⌘L. ⌘T goes to the tab of a page that is open already.
 - **Tab switcher (⌘P, ⌘E, Ctrl+Tab):** open and archived tabs, filtered by words as you type; Ctrl+Tab goes through them in recently used order. A first `>`, `@`, `#` or `?` turns the box into commands, the page's headings, history or help.
 - **Close tab (⌘W):** goes back to the tab used before.
 

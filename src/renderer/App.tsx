@@ -124,7 +124,7 @@ export function App() {
       </Show>
       <Show when={mode() === 'omnibar'}>
         <div class="fixed inset-0 pointer-events-none">
-          <Omnibar initialUrl={omnibarInitialUrl()} intent={omnibarIntent()} />
+          <Omnibar initialUrl={omnibarInitialUrl()} intent={omnibarIntent()} tabs={tabs()} />
         </div>
       </Show>
       

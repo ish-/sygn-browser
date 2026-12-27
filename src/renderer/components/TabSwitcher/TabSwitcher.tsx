@@ -7,7 +7,7 @@ import { accelerator } from '@/renderer/keyBindings';
 import { QuickOpenList, quickOpenPrefix, QUICK_OPEN_PLACEHOLDERS } from '@/renderer/components/QuickOpen/QuickOpen';
 import { PAGE_FIELDS, searchWords } from '@/renderer/search/wordSearch';
 import { pageAddress } from '@/renderer/search/pageAddress';
-import { PageKindIcon } from '@/renderer/components/PageKindIcon/PageKindIcon';
+import { Favicon } from '@/renderer/components/Favicon/Favicon';
 import { DEFAULT_SEARCH, fileUrlOfPath, loadSearchEngines, resolveInput, resolveTyped } from '@/renderer/search/resolveInput';
 import { createTabDrag } from './tabDrag';
 import { SpaceBar } from './SpaceBar';
@@ -84,17 +84,6 @@ function ago(time: number): string {
   if (days === 1) return 'yesterday';
   if (days < 14) return `${days} days ago`;
   return `${Math.floor(days / 7)} weeks ago`;
-}
-
-/** The page's icon (a data URL from src/main/favicon.ts); without one or if it fails to decode, a globe or a local file's kind. */
-function Favicon(props: { src?: string; url: string }) {
-  const [failed, setFailed] = createSignal(false);
-  createEffect(on(() => props.src, () => setFailed(false), { defer: true }));
-  return (
-    <Show when={props.src && !failed()} fallback={<PageKindIcon url={props.url} size={16} />}>
-      <img class="TabSwitcher__item-favicon" src={props.src} alt="" onError={() => setFailed(true)} />
-    </Show>
-  );
 }
 
 /**
@@ -566,7 +555,7 @@ export function TabSwitcher(props: TabSwitcherProps) {
         title={tab.agent === 'on' ? 'Shared with agents' : tab.agent === 'paused' ? 'Shared with agents, paused: this site is not allowed' : tab.archivedAt ? 'Archived: opens again where you left it' : tab.asleep ? 'Asleep: loads again when you switch to it' : undefined}
       >
           <Show when={!tab.searchUrl} fallback={<Search size={16} />}>
-            <Show when={tab.agent} fallback={<Favicon src={tab.favicon} url={tab.url} />}>
+            <Show when={tab.agent} fallback={<Favicon class="TabSwitcher__item-favicon" src={tab.favicon} url={tab.url} />}>
               <Bot size={16} />
             </Show>
           </Show>

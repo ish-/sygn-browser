@@ -101,7 +101,7 @@ export interface PinnedPage {
   favicon?: string;
 }
 
-/** What the tab switcher gets for each tab (`update-tabs`). */
+/** What the tab switcher and the omnibar get for each tab (`update-tabs`). */
 export interface TabInfo {
   id: string;
   title: string;
@@ -2150,6 +2150,9 @@ export class TabManager {
 
   public showOmnibar(intent: OmnibarIntent = 'new-tab') {
       this.omnibarIntent = intent;
+      // ⌘T offers the open tabs: of a page open twice, the tab used last (omniboxTabs.ts)
+      this.tabsOrder = 'mru';
+      this.broadcastTabsUpdate();
       this.setUiMode('omnibar', intent);
   }
 
@@ -2447,7 +2450,7 @@ export class TabManager {
       }
   }
 
-  /** Send the tab list to the switcher, in the order it was last opened with (see showTabSwitcher). */
+  /** Send the tab list to the switcher and the omnibar, in the order the last of them opened with (showTabSwitcher, showOmnibar). */
   public broadcastTabsUpdate() {
       // While the window closes (⌘Q too), destroyed views read webContents undefined.
       const ui = this.uiView;

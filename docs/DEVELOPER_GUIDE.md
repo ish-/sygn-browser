@@ -42,7 +42,7 @@ There are three build targets, each with its own Vite config: `vite.main.config.
 
 ## Unit tests
 
-`tests/unit/*.test.ts`, run by `node --test` with `tests/unit/hooks.ts` loaded first: it resolves `@/…` and imports without `.ts` the way Vite does, so a test imports a module of `src/` as it is (`../../src/shared/address.ts`), without a build. Only modules that do not import `electron` or the DOM at load can be tested this way: today the pure parts of the omnibar (`resolveInput.ts`), the command registry, search engines and `address.ts`.
+`tests/unit/*.test.ts`, run by `node --test` with `tests/unit/hooks.ts` loaded first: it resolves `@/…` and imports without `.ts` the way Vite does, so a test imports a module of `src/` as it is (`../../src/shared/address.ts`), without a build. Only modules that do not import `electron` or the DOM at load can be tested this way: today the pure parts of the omnibar (`resolveInput.ts`, `omniboxTabs.ts`), the command registry, search engines and `address.ts`.
 
 - `rules.test.ts` checks rules of `CLAUDE.md` in the source, with the TypeScript parser: the `DEFAULT_SETTINGS` of `main.ts` and of the Settings page agree (a key main has alone must be named in the test, with why), `src/main` calls no `writeFileSync` outside `writeFileAtomic.ts`, and every `webRequest` listener is set in `syncWebRequestHandlers` with `null` when its setting is off. Each check was seen to fail on a copy of `src` with the rule broken.
 - Behaviour nobody has decided on yet goes in as a `test.todo` that says what happens now: it passes, and `node --test` counts it.
