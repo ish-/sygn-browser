@@ -14,6 +14,7 @@
  *   progress; on macOS a finished file bounces the Downloads stack.
  * - The title bar's Downloads button follows `DownloadsIndicator` (deps.indicator): the running
  *   downloads' progress. A download saved without the dialog tells its window (deps.started).
+ * - A running download marked "Open when done" (`openWhenDone`) opens in its app once completed.
  */
 import { app, BrowserWindow, session, shell } from 'electron';
 import { randomUUID } from 'crypto';
@@ -39,6 +40,8 @@ export interface DownloadEntry {
   /** ms since the epoch */
   startTime: number;
   endTime?: number;
+  /** Open the file once it is completed. Of this run: not read back on the next start. */
+  openWhenDone?: boolean;
   // Filled in when the entry is sent, never saved:
   /** Bytes per second, while progressing. */
   speed?: number;
@@ -48,7 +51,7 @@ export interface DownloadEntry {
   missing?: boolean;
 }
 
-export const DOWNLOAD_ACTIONS = ['pause', 'resume', 'cancel', 'retry', 'open', 'show', 'remove'] as const;
+export const DOWNLOAD_ACTIONS = ['pause', 'resume', 'cancel', 'retry', 'open', 'openWhenDone', 'show', 'remove'] as const;
 export type DownloadAction = (typeof DOWNLOAD_ACTIONS)[number];
 
 export function isDownloadAction(value: unknown): value is DownloadAction {
@@ -206,10 +209,14 @@ export function downloadAction(id: string, action: DownloadAction) {
       }
       break;
     case 'open':
-      if (entry.state === 'completed') {
-        void shell.openPath(entry.savePath).then((err) => {
-          if (err) console.error('[Downloads] Failed to open', entry.savePath, err);
-        });
+      if (entry.state === 'completed') openFile(entry);
+      break;
+    case 'openWhenDone': // On and off
+      if (item) {
+        entry.openWhenDone = !entry.openWhenDone;
+        changed(id, true);
+      } else if (entry.state === 'completed' && !entry.openWhenDone) {
+        openFile(entry); // The click crossed with the last bytes
       }
       break;
     case 'show':
@@ -220,6 +227,13 @@ export function downloadAction(id: string, action: DownloadAction) {
       removeEntry(id);
       break;
   }
+}
+
+/** In the file's own app, as a double click in the file manager. */
+function openFile(entry: DownloadEntry) {
+  void shell.openPath(entry.savePath).then((err) => {
+    if (err) console.error('[Downloads] Failed to open', entry.savePath, err);
+  });
 }
 
 /** Forget every download that is not running. The files stay on disk. */
@@ -267,6 +281,7 @@ function track(item: Electron.DownloadItem) {
     entry.endTime = Date.now();
     if (state === 'completed' && process.platform === 'darwin') app.dock?.downloadFinished(entry.savePath);
     changed(entry.id, true);
+    if (state === 'completed' && entry.openWhenDone) openFile(entry);
   });
 }
 

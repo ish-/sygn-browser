@@ -115,6 +115,58 @@ describe('downloads', () => {
     assert.deepEqual(done.map((e) => e.state), ['completed', 'completed']);
   });
 
+  test('"Open when done" opens the file once it is downloaded, unless switched off again', async () => {
+    // The app is stubbed: the test records what would have opened.
+    await app.eval((ctx) => {
+      const g = globalThis as any;
+      g.__openedPaths = [];
+      g.__openPath ??= ctx.electron.shell.openPath;
+      ctx.electron.shell.openPath = async (p: string) => { g.__openedPaths.push(p); return ''; };
+    });
+    const opened = (): Promise<string[]> => app.eval(() => (globalThis as any).__openedPaths);
+    try {
+      const t = await app.openTab(server.url('/links'));
+      await app.click(t, '#slow');
+      await app.click(t, '#stream');
+      const running = async () => (await list()).filter((e) => e.state === 'progressing');
+      const [slow, stream] = await app.poll(async () => {
+        const now = await running();
+        const found = ['slow', 'stream'].map((name) => now.find((e) => e.filename.startsWith(name)));
+        return found.every((e) => e) && (found as Entry[]);
+      }, { what: 'both downloads running' });
+
+      await app.hotkey('view.downloads');
+      const page = await app.waitFor((ctx) => ctx.state().tabs.find((t) => t.id === ctx.activeId() && t.url === 'browser://downloads')?.id, { what: 'browser://downloads' });
+      // An id for each running row's button, to click it by
+      await app.poll(() => app.inTab(page, (paths) => paths.every((path, i) => {
+        const row = Array.from(document.querySelectorAll('.Downloads__item')).find((r) => r.querySelector('.Downloads__name')?.getAttribute('title') === path);
+        const button = row?.querySelector('[aria-pressed]');
+        if (button) button.id = ['slow', 'stream'][i];
+        return !!button;
+      }), [slow.savePath, stream.savePath]), { what: 'the running rows' });
+      const pressed = (id: string, value: boolean) => app.poll(() => app.inTab(page, (id, value) =>
+        document.getElementById(id)?.getAttribute('aria-pressed') === String(value), id, value), { what: `#${id} pressed: ${value}` });
+
+      await app.click(page, '#slow');
+      await pressed('slow', true);
+      await app.click(page, '#stream');
+      await pressed('stream', true);
+      await app.click(page, '#stream');
+      await pressed('stream', false);
+      assert.deepEqual(await opened(), [], 'nothing opens while it downloads');
+
+      release();
+      await app.poll(async () => (await running()).length === 0, { what: 'the downloads done' });
+      await app.poll(async () => (await opened()).length > 0, { what: 'the file opened' });
+      assert.deepEqual(await opened(), [slow.savePath]);
+      assert.equal(fs.statSync(slow.savePath).size, 200000);
+      // The buttons are of a running download
+      await app.poll(() => app.inTab(page, () => !document.querySelector('.Downloads__item [aria-pressed]')), { what: 'no button on the finished rows' });
+    } finally {
+      await app.eval((ctx) => { ctx.electron.shell.openPath = (globalThis as any).__openPath; });
+    }
+  });
+
   test('with the title bar unpinned, a notice says the download started', async () => {
     await app.hotkey('view.windowControls');
     await app.waitFor((ctx) => ctx.win().contentView.children.some((v: any) => v.webContents?.getURL().endsWith('#autohide') && !v.webContents.isLoading()), { what: 'the auto-hiding strip' });

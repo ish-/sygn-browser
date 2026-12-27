@@ -263,6 +263,16 @@ function DownloadRow(props: { item: DownloadEntry; act: (id: string, action: Dow
       </div>
 
       <div class="Downloads__actions">
+        <Show when={running() || resumable()}>
+          <button
+            class={`Downloads__btn${e().openWhenDone ? ' --on' : ''}`}
+            aria-pressed={!!e().openWhenDone}
+            title="Open the file as soon as it is downloaded"
+            onClick={() => act('openWhenDone')}
+          >
+            Open when done
+          </button>
+        </Show>
         <Switch>
           <Match when={e().state === 'progressing'}>
             <button class="Downloads__btn" onClick={() => act('pause')}>Pause</button>
