@@ -183,4 +183,16 @@ describe('downloads', () => {
     await app.poll(async () => (await list()).length === 0, { what: 'an empty list' });
     assert.equal(fs.readdirSync(folder).length, files);
   });
+
+  // The quit cancels the download after the page's view is gone; app.restart() fails on an exception in main
+  test('a quit with a download running and browser://downloads open; the download is interrupted', async () => {
+    const t = await app.openTab(server.url('/links'));
+    await app.click(t, '#slow');
+    const entry = await app.poll(async () => (await list()).find((e) => e.state === 'progressing'), { what: 'the running download' });
+    await app.hotkey('view.downloads');
+    const page = await app.waitFor((ctx) => ctx.state().tabs.find((t) => t.id === ctx.activeId() && t.url === 'browser://downloads')?.id, { what: 'browser://downloads' });
+    await app.poll(() => app.inTab(page, () => !!document.querySelector('.Downloads__item')), { what: 'the row' });
+    app = await app.restart();
+    assert.deepEqual((await list()).map((e) => [e.id, e.state]), [[entry.id, 'interrupted']]);
+  });
 });

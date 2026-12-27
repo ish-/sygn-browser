@@ -2427,7 +2427,8 @@ export class TabManager {
   /** Send to every browser:// tab with a view; they run the renderer with preload-ui. */
   public sendToInternalPages(channel: string, ...args: unknown[]) {
       for (const tab of this.tabs.values()) {
-          if (tab.view && this.isInternalUrl(tab.url)) tab.view.webContents.send(channel, ...args);
+          // Its view may be destroyed already: a quit cancels the running downloads, which says so here
+          if (this.isInternalUrl(tab.url)) tab.view?.webContents?.send(channel, ...args);
       }
   }
 
