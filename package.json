@@ -9,7 +9,7 @@
     "dev:main": "vite build -c vite.main.config.ts --watch",
     "dev:preload": "vite build -c vite.preload.config.ts --watch",
     "start": "node scripts/start.ts",
-    "dev": "npm run build:main && npm run build:preload && npm run dev:renderer & sleep 2 && npm run start",
+    "dev": "npm run build:main && npm run build:preload && npm run dev:renderer & sleep 2 && NODE_ENV=development npm run start",
     "build:main": "vite build -c vite.main.config.ts",
     "build:preload": "vite build -c vite.preload.config.ts",
     "build:renderer": "vite build -c vite.renderer.config.ts",

@@ -11,7 +11,7 @@ Sygn is a keyboard-first browser with no tab bar or address bar, built on Electr
 No linter. `npm test` runs the unit tests (`tests/unit`: pure modules, and three of the rules below checked in the source) and the end-to-end tests (`tests/e2e`, [how they work](docs/DEVELOPER_GUIDE.md#end-to-end-tests)); `npm run typecheck` checks the types of `src` and the tests: the Vite build strips types without checking them.
 
 - `npm run dev`: main and preload built once, the renderer on the Vite dev server with HMR, then Electron. Main and preload are not watched: after editing `src/main/**` or `src/preload/**`, rebuild that target (`npm run build:main`, `npm run build:preload`) and restart Electron.
-- `npm run build`, then `NODE_ENV=production npm start` to run the built renderer (without `NODE_ENV` it still loads `localhost:5173`).
+- `npm run build`, then `npm start` to run what is in `dist/`, the built renderer included (`npm start` builds nothing; with `NODE_ENV=development` it loads `localhost:5173`).
 
 Read the [gotchas](docs/DEVELOPER_GUIDE.md#gotchas) before running anything. The ones that bite hardest:
 - **Never run `killall Electron`**: the editor and agent host is an Electron app too. Stop only the PID you started.

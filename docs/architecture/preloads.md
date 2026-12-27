@@ -32,7 +32,7 @@ Keep page injection minimal; this is a core principle of the project (see [CONCE
 
 - `SYGN_TD_TEXTURES=<folder>` makes main load `textures.cjs` from that folder, the `electron/` of a td-web repository, and hand it the tabs' session before the first tab (`src/main/tdTextures.ts`). Without the variable nothing is loaded or registered, and a page gets nothing from Sygn, as before.
 - What it brings: a session preload that gives `window.tdTextures` to td-web's pages (localhost, 127.0.0.1 and https://ish-.github.io/td-web/, main frame only) and does nothing in any other. Those pages then get TouchDesigner's previews as textures over Syphon in place of JPEGs over a socket. A proof of concept, macOS only: how it works, what it costs and what was not verified is in td-web's README, "Textures in an Electron app".
-- To try it: `pnpm electron` once in td-web, `npm run build` here, then `SYGN_TD_TEXTURES=~/DEV/MY/td-web/electron NODE_ENV=production npm start -- --user-data-dir=<dir>`, beside a Sygn that runs already. Opened from the Dock or Finder, Sygn does not get the variable. `tests/e2e/tdTextures.test.ts` checks the switch with a stand-in for the module.
+- To try it: `pnpm electron` once in td-web, `npm run build` here, then `SYGN_TD_TEXTURES=~/DEV/MY/td-web/electron npm start -- --user-data-dir=<dir>`, beside a Sygn that runs already. Opened from the Dock or Finder, Sygn does not get the variable. `tests/e2e/tdTextures.test.ts` checks the switch with a stand-in for the module.
 
 ## `preload-extension-compat`
 

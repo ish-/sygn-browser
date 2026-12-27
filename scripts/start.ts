@@ -9,9 +9,10 @@
  * space) with an Info.plist of its own, and Contents/Resources/app a link back to this folder:
  * Electron runs the app it finds there, the code in dist/, as `electron .` does.
  *
- * Opened by macOS (a link while Sygn is not running, Finder, the Dock), Sygn.app gets
- * NODE_ENV=production from LSEnvironment, so the overlay loads dist/renderer rather than the dev
- * server. Started from here it gets this shell's environment, as `electron .` did.
+ * The overlay loads dist/renderer with NODE_ENV=production and the dev server without it. Opened by
+ * macOS (a link while Sygn is not running, Finder, the Dock), Sygn.app gets it from LSEnvironment.
+ * Started from here it gets this shell's environment, with NODE_ENV=production unless the shell
+ * sets another: `npm run dev`, which has the dev server running, sets development.
  *
  * The bundle is made again when Electron's version or LAYOUT changes; delete dist/Sygn.app to
  * make it again by hand.
@@ -113,9 +114,10 @@ function macExecutable(): string {
 }
 
 const args = process.argv.slice(2);
+const env = { ...process.env, NODE_ENV: process.env.NODE_ENV || 'production' };
 const child = process.platform === 'darwin'
-  ? spawn(macExecutable(), args, { stdio: 'inherit' })
-  : spawn(electron, ['.', ...args], { cwd: repo, stdio: 'inherit', windowsHide: false });
+  ? spawn(macExecutable(), args, { env, stdio: 'inherit' })
+  : spawn(electron, ['.', ...args], { cwd: repo, env, stdio: 'inherit', windowsHide: false });
 
 // As electron's own cli.js: the app quits on these, and this script ends with it.
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGUSR2'] as const) {
