@@ -1,6 +1,8 @@
 .FindBar {
-  @apply w-[440px] bg-gray-900/90 backdrop-blur-md rounded-xl shadow-2xl border border-white/10 overflow-hidden pointer-events-auto;
+  /* The overlay is only as large as the bar, its margins and its shadow: FIND_BAR_AREA in TabManager.ts. */
+  @apply w-[440px] bg-gray-900/90 backdrop-blur-md rounded-xl shadow-lg border border-white/10 overflow-hidden pointer-events-auto;
   @apply fixed top-3 right-3;
+  max-width: calc(100vw - 24px);
 }
 
 .FindBar__row {

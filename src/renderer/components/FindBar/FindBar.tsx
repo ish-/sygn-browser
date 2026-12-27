@@ -19,7 +19,7 @@ const [caseSensitive, setCaseSensitive] = createSignal(false);
 /**
  * Find in page. Enter / Shift+Enter: next / previous match. Cmd/Ctrl+Enter: click
  * the active match. Cmd/Ctrl+Alt+R: regex. Cmd/Ctrl+Alt+C: case-sensitive.
- * Escape and backdrop clicks are handled by App.
+ * Escape is handled by App, and by TabManager while the page beside the bar has the keyboard.
  */
 export function FindBar(props: { openCount: number }) {
   const [result, setResult] = createSignal<FindResult>(EMPTY);

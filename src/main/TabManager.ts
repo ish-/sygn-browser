@@ -175,6 +175,8 @@ const NEW_TAB_MAX_WAIT_MS = 5000;
 const HIDDEN_TAB_MAX_WAIT_MS = 250;
 /** How far pinch zoom magnifies a page (Chrome's limit on macOS, as remembered; not checked). */
 const PINCH_ZOOM_MAX = 3;
+/** The corner of the window the find bar takes (overlayBounds): the bar with its margins and its shadow (FindBar.css). */
+const FIND_BAR_AREA = { width: 464, height: 108 };
 /** When a new window makes its view for notices (toast.ts). */
 const TOAST_PREPARE_DELAY_MS = 2000;
 /** Links opened in background tabs this close together count up in one notice (shown 2.8 s after the last, toast.ts). */
@@ -211,6 +213,10 @@ export class TabManager {
   private getSettings: () => Record<string, any>;
   /** Tab whose page holds the current find session's highlights. */
   private findTarget: Electron.WebContents | null = null;
+  /** What the find bar last searched for: Enter searches again where the page has changed since. */
+  private findSearch: { query: string; opts: FindOptions } | null = null;
+  /** With the find bar open, the keyboard is in the page beside it (a click there), not in the bar. */
+  private pageHasKeyboard = false;
   /** Order of the last list sent to the switcher, so updates while it is open keep that order. */
   private tabsOrder: 'mru' | 'open' = 'mru';
   /** Tab whose page has an open Go to Heading session (it scrolls back if the list closes unused). */
@@ -292,7 +298,7 @@ export class TabManager {
 
   /** The window that shows this tab set now; null while it is detached. */
   private bindWindow(win: BrowserWindow, uiView: WebContentsView) {
-    TabManager.wireWindow(win);
+    TabManager.wireWindow(win, uiView);
     this.mainWindow = win;
     this.uiView = uiView;
     this.windowClosing = false;
@@ -461,7 +467,7 @@ export class TabManager {
    * What a window does for the tab set it shows, set up once per window. Which tab set that is
    * can change (detach, attachTo), so each handler asks the window for its own (windowSpace).
    */
-  private static wireWindow(win: BrowserWindow) {
+  private static wireWindow(win: BrowserWindow, uiView: WebContentsView) {
     if (wiredWindows.has(win)) return;
     wiredWindows.add(win);
     const space = () => windowSpace.get(win);
@@ -497,6 +503,11 @@ export class TabManager {
     });
     win.webContents.on('focus', handBackFocus);
     win.on('focus', handBackFocus);
+    // Back in the find bar from the page beside it (initTabView has the other way).
+    uiView.webContents.on('focus', () => {
+      const s = space();
+      if (s) s.pageHasKeyboard = false;
+    });
     // The auto-hiding strip (titleBarAutoHide.ts) takes it on a click too.
     onTitleBarFocus(win, () => {
       if (!win.isDestroyed() && win.isFocused()) space()?.focusFront();
@@ -545,19 +556,34 @@ export class TabManager {
     });
   }
 
-  /** Give the keyboard to what is in front: the open overlay, else the active tab. */
+  /** Give the keyboard to what is in front: the open overlay, else the active tab. Beside the find bar, to whichever of the two had it. */
   public focusFront() {
       if (!this.uiView) return;
-      const wc = this.currentMode !== 'hidden' ? this.uiView.webContents : this.activeWebContents();
+      const inPage = this.currentMode === 'hidden' || (this.currentMode === 'find' && this.pageHasKeyboard);
+      const wc = inPage ? this.activeWebContents() : this.uiView.webContents;
       if (wc && !wc.isDestroyed()) wc.focus();
   }
 
-  /** The views' area: the content area below the optional title bar strip. The overlay takes all of it. */
+  /** The views' area: the content area below the optional title bar strip. The overlay takes all of it, but for the find bar (overlayBounds). */
   private viewBounds(win: BrowserWindow | null = this.mainWindow): Electron.Rectangle {
       if (!win || win.isDestroyed()) return { x: 0, y: 0, width: 0, height: 0 };
       const { width, height } = win.getContentBounds();
       const top = titleBarInset(win);
       return { x: 0, y: top, width, height: Math.max(0, height - top) };
+  }
+
+  /**
+   * Bounds of the overlay: the views' area, or with the find bar only the corner the bar is in. A
+   * view takes every click and wheel event over it, transparent or not, and beside the find bar
+   * the page must scroll, take clicks and select text as ever.
+   */
+  private overlayBounds(): Electron.Rectangle {
+      const area = this.viewBounds();
+      if (this.currentMode !== 'find') return area;
+      const zoom = this.uiView?.webContents?.getZoomFactor() ?? 1;
+      const width = Math.min(area.width, Math.ceil(FIND_BAR_AREA.width * zoom));
+      const height = Math.min(area.height, Math.ceil(FIND_BAR_AREA.height * zoom));
+      return { x: area.x + area.width - width, y: area.y, width, height };
   }
 
   /** Bounds of the tab views: the views' area inside the page border (pageBorder.ts). */
@@ -638,7 +664,7 @@ export class TabManager {
       if (!win) this.fitParked();
       if (!win || !this.uiView || win.isDestroyed()) return;
       const area = this.viewBounds();
-      this.uiView.setBounds(area);
+      this.uiView.setBounds(this.overlayBounds());
       // The tabs inside the page border (pageBorder.ts), with rounded corners.
       const bounds = pageBounds(win, area);
       const radius = pageRadius(win);
@@ -814,6 +840,7 @@ export class TabManager {
             t.favicon = undefined;
             iconRequest++;
           }
+          if (url !== t.url) owner().findPageLeft(view.webContents);
           t.url = url;
           // Until the page names itself (page-title-updated), what Chromium shows for it: the
           // entry's title, else its file name or address. A page without <title> (an image, a
@@ -850,6 +877,7 @@ export class TabManager {
           t.favicon = undefined;
           iconRequest++;
         }
+        if (url !== t.url) owner().findPageLeft(view.webContents);
         t.url = url;
         owner().syncNavHistory(t);
         if (id === owner().activeTabId) {
@@ -864,7 +892,8 @@ export class TabManager {
       view.webContents.on('login', (event, details, authInfo, callback) => {
         event.preventDefault();
         queueAuthRequest(view.webContents, details, authInfo, callback);
-        if (id === owner().activeTabId && owner().currentMode === 'hidden') owner().setUiMode('auth');
+        // Over the find bar too: a link clicked beside it may lead to a sign-in.
+        if (id === owner().activeTabId && ['hidden', 'find'].includes(owner().currentMode)) owner().setUiMode('auth');
       });
 
       // After the handlers above, which update tab.url first.
@@ -907,6 +936,21 @@ export class TabManager {
       tab.title = internalPageTitle(tab.url);
       this.loadInternalPage(view, tab.url);
     }
+
+    // The page stays in use beside the find bar, and may have the keyboard: Escape closes the bar
+    // from there too.
+    view.webContents.on('focus', () => {
+      if (id === owner().activeTabId) owner().pageHasKeyboard = true;
+    });
+    view.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || input.key !== 'Escape' || input.isComposing) return;
+      if (input.shift || input.control || input.alt || input.meta) return;
+      const s = owner();
+      if (s.currentMode !== 'find' || id !== s.activeTabId) return;
+      event.preventDefault();
+      s.pageHasKeyboard = true;
+      s.hideUi();
+    });
 
     if (tab.muted) view.webContents.setAudioMuted(true);
     // Keeps the switcher's audio icon current while it is open.
@@ -1282,9 +1326,9 @@ export class TabManager {
     else target.openDevTools();
   }
 
-  /** What the user is looking at: the overlay when it is visible, otherwise the active tab. */
+  /** What the user is looking at: the overlay when it is visible, otherwise the active tab (beside the find bar too). */
   private devToolsTarget(): Electron.WebContents | undefined {
-    const target = this.currentMode !== 'hidden'
+    const target = this.currentMode !== 'hidden' && this.currentMode !== 'find'
       ? this.uiView?.webContents
       : (this.activeTabId ? this.tabs.get(this.activeTabId)?.view?.webContents : undefined);
     return target && !target.isDestroyed() ? target : undefined;
@@ -2224,13 +2268,14 @@ export class TabManager {
     const wc = this.activeWebContents();
     if (this.currentMode !== 'find' || !wc) return EMPTY_FIND_RESULT;
     this.findTarget = wc;
+    this.findSearch = { query, opts };
     return findInPage(wc, query, opts);
   }
 
   public async findStep(direction: 1 | -1): Promise<FindResult> {
     const wc = this.activeWebContents();
-    if (this.currentMode !== 'find' || !wc || wc !== this.findTarget) return EMPTY_FIND_RESULT;
-    return findStep(wc, direction);
+    if (this.currentMode !== 'find' || !wc || wc !== this.findTarget || !this.findSearch) return EMPTY_FIND_RESULT;
+    return findStep(wc, direction, this.findSearch.query, this.findSearch.opts);
   }
 
   /** Cmd+Enter: close the find bar and click the active match with a trusted mouse click. */
@@ -2243,10 +2288,22 @@ export class TabManager {
     if (point && !wc.isDestroyed()) sendClick(wc, point);
   }
 
+  /**
+   * The page being searched went to another address (a link clicked beside the find bar, back): its
+   * matches are gone, and the bar closes. It stays on a reload, where Enter searches again.
+   */
+  private findPageLeft(wc: Electron.WebContents) {
+    if (this.currentMode !== 'find' || wc !== this.findTarget) return;
+    this.setUiMode('hidden');
+    // Not hideUi: the page may go somewhere by itself, and focus() brings its window to the front.
+    if (this.mainWindow?.isFocused()) this.focusFront();
+  }
+
   /** Remove highlights. On a plain close, leave the active match selected (and its link focused), as Chrome does. */
   private endFind(keepSelection: boolean) {
     const wc = this.findTarget;
     this.findTarget = null;
+    this.findSearch = null;
     if (!wc || wc.isDestroyed()) return;
     void clearFind(wc, keepSelection && wc === this.activeWebContents());
   }
@@ -2404,7 +2461,9 @@ export class TabManager {
       if (!win || !ui || win.isDestroyed()) return;
 
       mode = this.authMode(mode);
-      if (this.currentMode === 'find' && mode !== 'find') this.endFind(mode === 'hidden');
+      // Closed from the page (Escape there): its own selection and focused field stay.
+      if (this.currentMode === 'find' && mode !== 'find') this.endFind(mode === 'hidden' && !this.pageHasKeyboard);
+      this.pageHasKeyboard = false;
       if (this.outlineTarget && mode !== 'tab-switcher') this.outlineCancel();
       this.currentMode = mode;
       this.syncOverlayBlur();
@@ -2426,6 +2485,9 @@ export class TabManager {
       }
 
       if (mode !== 'hidden') this.sendPageFrame(true);
+      // Before the mode, so that a dialog is not laid out in the find bar's corner first; when it
+      // hides too, for the next open.
+      ui.setBounds(this.overlayBounds());
       ui.webContents.send('update-ui-mode', mode, payload);
       
       try {
@@ -2434,7 +2496,6 @@ export class TabManager {
 
       if (mode !== 'hidden') {
           win.contentView.addChildView(ui);
-          ui.setBounds(this.viewBounds());
           win.setIgnoreMouseEvents(false);
           ui.webContents.focus();
       } else {

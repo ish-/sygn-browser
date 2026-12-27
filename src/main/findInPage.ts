@@ -278,8 +278,10 @@ function installFindEngine(): boolean {
       if (!oy && !ox) continue;
       const r = range.getBoundingClientRect();
       const ar = a.getBoundingClientRect();
-      if (oy && (r.top < ar.top || r.bottom > ar.bottom)) a.scrollTop += r.top - ar.top - (a.clientHeight - r.height) / 2;
-      if (ox && (r.left < ar.left || r.right > ar.right)) a.scrollLeft += r.left - ar.left - (a.clientWidth - r.width) / 2;
+      const top = oy && (r.top < ar.top || r.bottom > ar.bottom) ? r.top - ar.top - (a.clientHeight - r.height) / 2 : 0;
+      const left = ox && (r.left < ar.left || r.right > ar.right) ? r.left - ar.left - (a.clientWidth - r.width) / 2 : 0;
+      // At once, whatever its `scroll-behavior`: the next container out measures where the range is now.
+      if (top || left) a.scrollBy({ left, top, behavior: 'instant' as ScrollBehavior });
     }
     const r = range.getBoundingClientRect();
     const vw = document.documentElement.clientWidth || innerWidth;
@@ -319,21 +321,21 @@ function installFindEngine(): boolean {
     ...(error ? { error } : {}),
   });
 
-  function find(query: string, opts: { regex: boolean; caseSensitive: boolean }) {
+  /** Find and paint all matches; the active one is the caller's to set. Returns a regex syntax error, if any. */
+  function search(query: string, opts: { regex: boolean; caseSensitive: boolean }): string | undefined {
     ranges = [];
     starts = [];
     limited = false;
     active = -1;
     registry.delete(HL);
     registry.delete(HL_ACTIVE);
-    if (!query) return result();
+    if (!query) return undefined;
 
     let re: RegExp;
     try {
       re = compile(query, opts);
     } catch (e) {
-      const msg = String((e as Error).message).replace(/^Invalid regular expression: \/.*\/[a-z]*: /s, '');
-      return result(msg);
+      return String((e as Error).message).replace(/^Invalid regular expression: \/.*\/[a-z]*: /s, '');
     }
 
     const { text, segs } = ensureIndex();
@@ -358,17 +360,42 @@ function installFindEngine(): boolean {
       if (found.length >= MAX_MATCHES) { limited = true; break; }
     }
     ranges = found;
-    if (ranges.length === 0) return result();
-
-    registry.set(HL, new Highlight(...ranges));
-    let i = anchor >= 0 ? starts.findIndex(st => st >= anchor) : firstInView();
-    if (i < 0) i = 0;
-    setActive(i);
-    return result();
+    if (ranges.length > 0) registry.set(HL, new Highlight(...ranges));
+    return undefined;
   }
 
-  function step(dir: number) {
-    if (ranges.length > 0) setActive((active + dir + ranges.length) % ranges.length);
+  /** The match the search was on, or the first after its place; without one, the first in view. */
+  function nearest(): number {
+    return Math.max(0, anchor >= 0 ? starts.findIndex(st => st >= anchor) : firstInView());
+  }
+
+  function find(query: string, opts: { regex: boolean; caseSensitive: boolean }) {
+    const error = search(query, opts);
+    if (ranges.length > 0) setActive(nearest());
+    return result(error);
+  }
+
+  /** Whether the match is still on the page: a script may have replaced or hidden its text since the search. */
+  const onPage = (r: StaticRange) => {
+    try { return liveRange(r).getClientRects().length > 0; } catch { return false; }
+  };
+
+  /**
+   * The next or previous match. Searches again when the match it would go to is gone, or when there
+   * are none and the page has changed (or is a new document, after a reload).
+   */
+  function step(dir: number, query: string, opts: { regex: boolean; caseSensitive: boolean }) {
+    const to = (i: number) => setActive((i + ranges.length) % ranges.length);
+    const changed = dirty || !index;
+    if (!changed || (ranges.length > 0 && onPage(ranges[(active + dir + ranges.length) % ranges.length]))) {
+      if (ranges.length > 0) to(active + dir);
+      return result();
+    }
+    const error = search(query, opts);
+    if (ranges.length === 0) return result(error);
+    const i = nearest();
+    // Its place holds no match any more: `i` is the next one already. None had a place: start at `i`.
+    to(starts[i] === anchor || (dir < 0 && anchor >= 0) ? i + dir : i);
     return result();
   }
 
@@ -468,9 +495,10 @@ export async function findInPage(wc: WebContents, query: string, opts: FindOptio
   }
 }
 
-export async function findStep(wc: WebContents, direction: 1 | -1): Promise<FindResult> {
+/** Go to the next or previous match of the last search, `query` with `opts`. */
+export async function findStep(wc: WebContents, direction: 1 | -1, query: string, opts: FindOptions): Promise<FindResult> {
   try {
-    return await runEngine<FindResult>(wc, 'step', [direction === -1 ? -1 : 1]);
+    return await runEngine<FindResult>(wc, 'step', [direction === -1 ? -1 : 1, query, { regex: !!opts.regex, caseSensitive: !!opts.caseSensitive }]);
   } catch (err) {
     console.error('[find] step failed:', err);
     return EMPTY_FIND_RESULT;

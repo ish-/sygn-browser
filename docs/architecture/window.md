@@ -21,7 +21,7 @@ Every view gets `TabManager.viewBounds()`: the full content area, or the area be
 
 Tab views sit inside a border of `pageBorderWidth` px (default 6, 0 for none, none in full screen) with corners rounded to `pageBorderRadius` (`View.setBorderRadius`); the border is the window's own background (`BrowserWindow.setBackgroundColor`), in the colour of the window's space, if it has one ([spaces.md](spaces.md)), else of `pageBorderColor` (`titleBar`, `system`, `page` or `custom`), which `pushTitleBarInfo` works out and hands to `src/main/pageBorder.ts`; the pinned strip then drops its bottom edge (`framed`). A plain `View` under the tabs does not show: the window's own webContents lies over it and paints that background, opaque (`#333333` measured, the `backgroundColor` of `createWindow`). So that webContents always holds a page that leaves the background visible: the strip, or an empty `data:` page while the strip is not pinned (`BACKDROP_URL` in `windowControls.ts`); `about:blank` is painted `#121212` in dark mode.
 
-The overlay keeps the whole area. The border is not a drag handle.
+The overlay keeps the whole area, except with the find bar, when it is only the corner the bar is in ([overlay.md](overlay.md#find-in-page-srcmainfindinpagets)). The border is not a drag handle.
 
 ## Keyboard focus
 

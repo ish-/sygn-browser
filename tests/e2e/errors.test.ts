@@ -229,4 +229,14 @@ describe('HTTP auth', () => {
     await app.inOverlay(() => (window as any).browserAPI.hideUi());
     await app.poll(async () => (await app.eval((ctx, t) => ctx.wc(t)!.getTitle(), t)) === 'unauthorized', { what: 'the 401 page' });
   });
+
+  test('the prompt takes the find bar\'s place', async () => {
+    const t = await app.openTab(server.url('/p/page'));
+    await app.hotkey('page.find');
+    // The first origin is signed in and the second was cancelled, which is not remembered: it asks again.
+    await app.eval((ctx, t, url) => { ctx.wc(t)!.loadURL(url).catch(() => {}); }, t, server.otherOrigin('/auth'));
+    await app.waitFor((ctx) => ctx.uiMode() === 'auth', { what: 'the auth prompt' });
+    await app.inOverlay(() => (window as any).browserAPI.hideUi());
+    await app.waitFor((ctx) => ctx.uiMode() === 'hidden', { what: 'the prompt to close' });
+  });
 });

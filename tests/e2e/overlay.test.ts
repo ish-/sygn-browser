@@ -280,6 +280,135 @@ describe('find in page', () => {
     const r = await find('absent');
     assert.deepEqual([r.count, r.active], [0, 0]);
   });
+
+  const filler = Array.from({ length: 60 }, (_, i) => `<p>filler ${i}</p>`).join('');
+  const longBody = `${filler}<p id="a">needle one</p>${filler}<p id="b">needle two</p>${filler}<p id="c">needle three</p>${filler}`;
+  const focusedBar = async () => {
+    await app.hotkey('page.find');
+    await app.poll(() => app.inOverlay(() => !!document.activeElement?.classList.contains('FindBar__input')), { what: 'the find bar to take the keyboard' });
+    await app.inOverlay(() => document.querySelector<HTMLInputElement>('.FindBar__input')!.select());
+  };
+  /** The bar, empty, on a new tab at `path`. It keeps its query and searches for it as it opens: emptied on the tab before. */
+  const openBar = async (path: string) => {
+    await focusedBar();
+    await app.press('overlay', 'Backspace');
+    await app.poll(() => app.inOverlay(() => document.querySelector<HTMLInputElement>('.FindBar__input')!.value === ''), { what: 'the query to empty' });
+    const t = await app.openTab(server.url(path));
+    await focusedBar();
+    return t;
+  };
+  /** Waits until the bar counts `count` and only the paragraph `id` is in view. */
+  const waitForMatch = (t: string, count: string, id: string) => app.poll(async () => {
+    const shown = await app.inOverlay(() => document.querySelector('.FindBar__count')?.textContent);
+    const inView = await app.inTab(t, () => ['a', 'b', 'c'].filter((id) => {
+      const r = document.getElementById(id)!.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= innerHeight;
+    }).join());
+    return shown === count && inView === id;
+  }, { what: `match ${count} (${id}) in view` });
+
+  // Each page scrolls in its own way, or replaces its text while the bar is open.
+  for (const [name, page] of [
+    ['a page', html('long', longBody)],
+    ['a scroll container that scrolls smoothly', html('smooth',
+      `<div style="height:100vh;overflow:auto;scroll-behavior:smooth">${longBody}</div>`, '<style>body{margin:0}</style>')],
+    ['a page that keeps replacing its text', html('live',
+      `<div id="root"></div><script>const h = ${JSON.stringify(longBody)}; const draw = () => { document.getElementById('root').innerHTML = h; }; draw(); setInterval(draw, 100);</script>`)],
+  ] as const) {
+    test(`typing goes to the first match, Enter to the next, ⇧Enter back: ${name}`, async () => {
+      server.route('/find', page);
+      const t = await openBar('/find');
+      await app.type('overlay', 'need');
+      await waitForMatch(t, '1/3', 'a');
+      await app.press('overlay', 'Enter');
+      await waitForMatch(t, '2/3', 'b');
+      await app.press('overlay', 'Enter');
+      await waitForMatch(t, '3/3', 'c');
+      await app.press('overlay', 'Enter');
+      await waitForMatch(t, '1/3', 'a');
+      await app.press('overlay', 'Enter', ['shift']);
+      await waitForMatch(t, '3/3', 'c');
+      await app.inOverlay(() => document.querySelector<HTMLInputElement>('.FindBar__input')!.select());
+      await app.type('overlay', 'needle two');
+      await waitForMatch(t, '1/1', 'b');
+    });
+  }
+
+  test('Enter searches again after a reload', async () => {
+    server.route('/find', html('long', longBody));
+    const t = await openBar('/find');
+    await app.type('overlay', 'needle');
+    await waitForMatch(t, '1/3', 'a');
+    await app.eval((ctx, t) => new Promise<void>((resolve) => {
+      ctx.wc(t)!.once('did-finish-load', () => resolve());
+      ctx.wc(t)!.reload();
+    }), t);
+    assert.equal(await mode(), 'find', 'a reload leaves the bar open');
+    await app.inTab(t, () => scrollTo(0, 0));
+    await app.press('overlay', 'Enter');
+    await waitForMatch(t, '1/3', 'a');
+  });
+
+  // Wheel events do not reach a test window: what is checked is that no view lies over the page there.
+  test('the overlay covers only the bar, and all of the window again in the next dialog', async () => {
+    await openBar('/needles');
+    const layout = () => app.eval((ctx) => ({ ui: ctx.mgr().uiView.getBounds(), all: ctx.mgr().viewBounds() }));
+    const { ui, all } = await layout();
+    assert.deepEqual([ui.x + ui.width, ui.y], [all.x + all.width, all.y], 'in the top right corner');
+    assert.ok(ui.width < 500 && ui.height < 130, `the bar's size, not ${ui.width}×${ui.height}`);
+    const bar = await app.poll(() => app.inOverlay((width) => {
+      if (innerWidth !== width) return null;
+      const r = document.querySelector('.FindBar')!.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: innerWidth - r.right, bottom: innerHeight - r.bottom };
+    }, ui.width), { what: 'the overlay to take its size' });
+    assert.ok(Object.values(bar).every((gap) => gap >= 12), `the whole bar fits, with its shadow: ${JSON.stringify(bar)}`);
+    await app.eval((ctx) => { const [w, h] = ctx.win().getSize(); ctx.win().setSize(w - 100, h - 50); });
+    const small = await app.poll(async () => { const l = await layout(); return l.all.width < all.width && l; }, { what: 'the window to resize' });
+    assert.deepEqual([small.ui.x + small.ui.width, small.ui.width, small.ui.height], [small.all.width, ui.width, ui.height]);
+    await app.eval((ctx) => { const [w, h] = ctx.win().getSize(); ctx.win().setSize(w + 100, h + 50); });
+    await app.hotkey('tab.new');
+    const next = await layout();
+    assert.deepEqual(next.ui, next.all);
+  });
+
+  test('Escape in the page closes the bar and leaves the page its focused field', async () => {
+    server.route('/field', html('field', '<a href="/p/other">needle</a> <input id="f">'));
+    const t = await openBar('/field');
+    await app.type('overlay', 'needle');
+    await app.poll(() => app.inOverlay(() => document.querySelector('.FindBar__count')?.textContent === '1/1'), { what: 'the match' });
+    await app.click(t, '#f');
+    assert.equal(await mode(), 'find', 'a click in the page leaves the bar open');
+    await app.press(t, 'Escape');
+    await app.poll(async () => (await mode()) === 'hidden', { what: 'the bar to close' });
+    assert.equal(await app.inTab(t, () => document.activeElement?.id), 'f');
+    assert.equal(await app.inTab(t, () => String(getSelection())), '');
+  });
+
+  test('the keyboard goes back to the page or the bar, whichever had it', async () => {
+    const t = await openBar('/needles');
+    // A test window is never key, so its pages get no focus event: sent by hand.
+    const given = (had: 'page' | 'bar') => app.eval((ctx, t, had) => {
+      const page = ctx.wc(t)! as any, bar = ctx.overlay() as any;
+      (had === 'page' ? page : bar).emit('focus');
+      let to = '';
+      page.focus = () => { to = 'page'; };
+      bar.focus = () => { to = 'bar'; };
+      try { ctx.mgr().focusFront(); } finally { delete page.focus; delete bar.focus; }
+      return to;
+    }, t, had);
+    assert.equal(await given('page'), 'page');
+    assert.equal(await given('bar'), 'bar');
+  });
+
+  test('a link clicked in the page closes the bar as the page leaves', async () => {
+    server.route('/link', html('link', '<a id="l" href="/p/next">needle</a>'));
+    const t = await openBar('/link');
+    await app.type('overlay', 'needle');
+    await app.poll(() => app.inOverlay(() => document.querySelector('.FindBar__count')?.textContent === '1/1'), { what: 'the match' });
+    await app.click(t, '#l');
+    await app.poll(async () => (await mode()) === 'hidden', { what: 'the bar to close' });
+    assert.equal(await app.waitForLoad(t), server.url('/p/next'));
+  });
 });
 
 describe('reassigned hotkeys', () => {

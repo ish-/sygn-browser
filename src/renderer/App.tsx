@@ -95,7 +95,8 @@ export function App() {
   });
 
   const handleBackdropClick = (e: MouseEvent) => {
-    if (e.target === e.currentTarget && mode() !== 'hidden') {
+    // The find bar has no backdrop: only a rim of the overlay around it is left (TabManager.overlayBounds).
+    if (e.target === e.currentTarget && mode() !== 'hidden' && mode() !== 'find') {
       if (window.browserAPI) {
         window.browserAPI.hideUi();
       } else {
