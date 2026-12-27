@@ -570,7 +570,7 @@ export class App {
   }
 
   /**
-   * Quits as ⌘Q does (the session and the rest are saved) and waits for the process to end. Fails
+   * Quits as ⌘Q does once answered (quit.test.ts; the session and the rest are saved) and waits for the process to end. Fails
    * if it does not end in `timeout`, or if the main process had an exception nothing caught.
    */
   async quit(timeout = 15000): Promise<void> {

@@ -50,6 +50,7 @@ export interface BrowserSettings {
 
   // Startup
   startupBehavior: 'restore' | 'home' | 'blank';
+  confirmQuit: boolean; // src/main/confirmQuit.ts
 
   // Appearance
   theme: 'system' | 'light' | 'dark';
@@ -113,6 +114,7 @@ export interface BrowserSettings {
 export const DEFAULT_SETTINGS: BrowserSettings = {
   ...SEARCH_DEFAULTS,
   startupBehavior: 'restore',
+  confirmQuit: true,
   theme: 'system',
   pageZoom: 100,
   titleBarRevealPx: 32,
@@ -438,6 +440,10 @@ export function Settings() {
           <option value="home">Open home page</option>
           <option value="blank">Open a blank page</option>
         </select>
+      </Row>
+
+      <Row label="Ask before quitting" keywords="exit confirm close" desc="The menu's Quit and its hotkey ask first. The Dock's Quit and shutting down do not">
+        <Toggle value={settings().confirmQuit} onChange={v => update('confirmQuit', v)} />
       </Row>
 
       <Row label="Switch to new tabs immediately" desc="Focus new tabs when they are opened">

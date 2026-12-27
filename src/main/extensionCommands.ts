@@ -3,6 +3,7 @@ import { localizer } from './extensionLocale';
 import { extensionPopupWindow, openExtensionPopup } from './extensionPopup';
 import type { TabManager } from './TabManager';
 import { removeRowAccelerator } from '../shared/commands';
+import { QUIT_MENU_ID } from './confirmQuit';
 
 /**
  * chrome.commands: the keyboard shortcuts extensions declare in their manifest
@@ -99,7 +100,6 @@ const ROLE_ACCELERATORS: Record<string, string | undefined> = {
   paste: 'CmdOrCtrl+V',
   pasteandmatchstyle: isMac ? 'Cmd+Alt+Shift+V' : 'Ctrl+Shift+V',
   selectall: 'CmdOrCtrl+A',
-  quit: process.platform === 'win32' ? undefined : 'CmdOrCtrl+Q',
   hide: 'Cmd+H',
   hideothers: 'Cmd+Alt+H',
   minimize: 'CmdOrCtrl+M',
@@ -113,7 +113,7 @@ const ROLE_ACCELERATORS: Record<string, string | undefined> = {
 /** What the menu calls the roles above, for "⌘C is Copy" in browser://settings → Keyboard Shortcuts. */
 const ROLE_LABELS: Record<string, string> = {
   undo: 'Undo', redo: 'Redo', cut: 'Cut', copy: 'Copy', paste: 'Paste', pasteandmatchstyle: 'Paste and Match Style',
-  selectall: 'Select All', quit: 'Quit', hide: 'Hide', hideothers: 'Hide Others', minimize: 'Minimize',
+  selectall: 'Select All', hide: 'Hide', hideothers: 'Hide Others', minimize: 'Minimize',
   close: 'Close Window', resetzoom: 'Actual Size', zoomin: 'Zoom In', zoomout: 'Zoom Out', togglefullscreen: 'Full Screen',
 };
 
@@ -281,7 +281,8 @@ function assignShortcuts(template: MenuItemConstructorOptions[]) {
   eachItem(template, (item) => {
     const keys = typeof item.accelerator === 'string' ? item.accelerator : item.role ? ROLE_ACCELERATORS[item.role.toLowerCase()] : undefined;
     if (keys) taken.set(normalize(keys), OURS);
-    if (keys && item.role) reservedKeys.set(normalize(keys), ROLE_LABELS[item.role.toLowerCase()] ?? item.role);
+    const owner = item.id === QUIT_MENU_ID ? 'Quit' : item.role && (ROLE_LABELS[item.role.toLowerCase()] ?? item.role);
+    if (keys && owner) reservedKeys.set(normalize(keys), owner);
   });
   for (const command of commands) {
     command.accelerator = '';

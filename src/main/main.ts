@@ -54,6 +54,7 @@ import { loadClosedTabs, onReopenWindow, onReopenSpace, pushClosed, flushClosedT
 import { migrateSearchSettings, normalizeSearchSettings, searchEnginesInfo } from './searchEngines';
 import { setupSearchSuggest } from './searchSuggest';
 import { SEARCH_DEFAULTS, defaultEngine } from '../shared/searchEngines';
+import { quitMenuItem } from './confirmQuit';
 import { isOutsideAddress } from '../shared/address';
 
 /** A closed window as ⌘⇧T keeps it: its space, and where the window was. Before spaces it had no SpaceInfo. */
@@ -102,6 +103,7 @@ if (process.env.SYGN_E2E === '1') {
 const DEFAULT_SETTINGS: Record<string, any> = {
   ...SEARCH_DEFAULTS, // searchEngines, defaultSearchEngine, searchKeywordTrigger, searchExtensionKeywords (src/shared/searchEngines.ts)
   startupBehavior: 'restore',
+  confirmQuit: true, // ⌘Q asks first (confirmQuit.ts)
   theme: 'system',
   pageZoom: 100,
   // Not on the Settings page: the title bar last chosen with ⌘⇧D, for a new window with no browser window in front (newWindowTitleBar).
@@ -378,6 +380,8 @@ async function restoreSessionCookies() {
 // hotkeys there. Role items keep Electron's default accelerators.
 function setupMenu() {
   const cmd = commandMenuItem;
+  // Not once the quit has started: ⌘Q again during the quit work (before-quit) asks nothing.
+  const quit = quitMenuItem(() => browserSettings.confirmQuit === true && quitWork === 'none');
   const template: MenuItemConstructorOptions[] = [
     ...(process.platform === 'darwin'
       ? [
@@ -392,7 +396,7 @@ function setupMenu() {
               { role: 'hideOthers' },
               { role: 'unhide' },
               { type: 'separator' },
-              { role: 'quit' }
+              quit
             ] as MenuItemConstructorOptions[]
           } as MenuItemConstructorOptions
         ]
@@ -412,7 +416,7 @@ function setupMenu() {
         cmd('agent.shareTab'),
         cmd('agent.stopAll'),
         { type: 'separator' },
-        { role: 'quit' }
+        quit
       ]
     },
     {
