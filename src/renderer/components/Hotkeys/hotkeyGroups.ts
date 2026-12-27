@@ -100,6 +100,7 @@ export const hotkeyGroups = (): HotkeyGroup[] => [
       // A key of the find bar, beside the key that opens it.
       { keys: ['CmdOrCtrl+Enter'], label: 'Click the match' },
       { keys: keysOf('page.goToHeading'), label: 'Go to heading' },
+      { keys: keysOf('page.translate'), label: 'Translate page / original' },
       { keys: ['CmdOrCtrl+Plus', 'CmdOrCtrl+-'], label: 'Zoom in / out' },
       { keys: ['CmdOrCtrl+0'], label: 'Actual size' },
       { keys: [isMac ? 'Ctrl+Cmd+F' : 'F11'], label: 'Full screen' },

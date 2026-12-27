@@ -2203,7 +2203,8 @@ export class TabManager {
 
   /* ────── Find in page (engine in findInPage.ts) ────── */
 
-  private activeWebContents(): Electron.WebContents | undefined {
+  /** The active tab's live page: find in page, Translate Page (commands.ts). */
+  public activeWebContents(): Electron.WebContents | undefined {
     const wc = this.activeTabId ? this.tabs.get(this.activeTabId)?.view?.webContents : undefined;
     return wc && !wc.isDestroyed() ? wc : undefined;
   }

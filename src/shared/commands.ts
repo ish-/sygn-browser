@@ -67,6 +67,8 @@ export const COMMANDS = {
   'page.openUrl': { title: 'Open URL or Search', category: 'Page', accelerator: 'CmdOrCtrl+L' },
   'page.find': { title: 'Find in Page', category: 'Page', accelerator: 'CmdOrCtrl+F' },
   'page.goToHeading': { title: 'Go to Heading', category: 'Page', accelerator: 'CmdOrCtrl+Shift+O' },
+  // In place, through Google Translate, into the language in Settings; again: the original (src/main/pageTranslate.ts)
+  'page.translate': { title: 'Translate Page / Show Original', category: 'Page', accelerator: 'CmdOrCtrl+Shift+Y' },
   'page.reload': { title: 'Reload', category: 'Page', accelerator: 'CmdOrCtrl+R' },
   'page.hardReload': { title: 'Reload, Bypassing the Cache', category: 'Page', accelerator: 'CmdOrCtrl+Shift+R' },
   'page.copyUrl': { title: 'Copy URL', category: 'Page' },

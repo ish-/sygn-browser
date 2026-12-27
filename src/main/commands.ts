@@ -1,5 +1,7 @@
-import { BrowserWindow, clipboard, dialog, MenuItemConstructorOptions, webContents } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, MenuItemConstructorOptions, webContents } from 'electron';
 import { CommandId, commandSpec, commandAccelerator, heldKeysOf } from '../shared/commands';
+import { translateTarget } from '../shared/translateLanguages';
+import { toggleTranslation } from './pageTranslate';
 import type { TabManager } from './TabManager';
 import { siteLabel, stopAllAgentAccess, toggleAgentAccess, type AgentShareResult } from './agentAccess';
 import { sleepOtherTabs, sleepTabNow } from './tabLifecycle';
@@ -201,6 +203,14 @@ const HANDLERS: Record<CommandId, (ctx: CommandContext) => void> = {
   'page.openUrl': ({ manager }) => manager?.showOmnibar('current-tab'),
   'page.find': ({ manager }) => manager?.showFind(),
   'page.goToHeading': ({ manager }) => manager?.showTabSwitcher('search', '@'),
+  'page.translate': ({ manager }) => {
+    const wc = manager?.activeWebContents();
+    if (!manager || !wc || !host) return;
+    // Not browser:// pages, extension pages, data: or about:
+    if (!/^(https?|file):/i.test(manager.activeTabInfo()?.url ?? '')) return manager.showToast('This page cannot be translated');
+    const target = translateTarget(host.setting('translateTarget'), app.getPreferredSystemLanguages());
+    toggleTranslation(wc, target, (text, detail) => manager.showToast(text, detail));
+  },
   'page.reload': ({ manager }) => manager?.reloadActiveTab(),
   'page.hardReload': ({ manager }) => manager?.reloadActiveTab(true),
   'page.copyUrl': ({ manager }) => {

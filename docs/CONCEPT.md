@@ -9,7 +9,7 @@ A keyboard-centric, distraction-free browser on Electron. The browser gets out o
 1. **Keyboard first.** Every action is a hotkey or a command; the command palette (⌘⇧P) lists them all, and the hotkeys can be reassigned.
 2. **No permanent chrome.** No tab bar, no address bar, no sidebars: the window is the page. The one exception is optional: a thin title bar strip (the page's title and address, back/forward, a few buttons), which each window can pin or leave to slide in when the pointer reaches the top edge.
 3. **Ephemeral overlays.** All interaction with the browser itself happens in a transparent overlay above the page. When not in use, it is taken out of the window: it takes no space and no clicks.
-4. **Native feel, minimal injection.** To keep pages fast and compatible, injecting into them (content scripts, DOM changes) is avoided. Browser UI is kept apart from page content with Electron's native view composition. The little a preload must do inside a page is kept small and drawn in closed shadow roots.
+4. **Native feel, minimal injection.** To keep pages fast and compatible, injecting into them (content scripts, DOM changes) is avoided. Browser UI is kept apart from page content with Electron's native view composition. The little a preload must do inside a page is kept small and drawn in closed shadow roots. The one exception is Translate Page, which on request writes the translation into the page's own text nodes and puts the original back ([translate.md](architecture/translate.md)).
 
 ## Key actions
 

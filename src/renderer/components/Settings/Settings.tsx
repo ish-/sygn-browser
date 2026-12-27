@@ -31,6 +31,7 @@ import { commandKeysText, formatAccelerator } from '@/renderer/components/Hotkey
 import { KeyBindings } from '@/renderer/components/KeyBindings/KeyBindings';
 import { SearchEngines } from '@/renderer/components/SearchEngines/SearchEngines';
 import { SEARCH_DEFAULTS, type KeywordTrigger, type SearchEngine } from '@/shared/searchEngines';
+import { languageName, TRANSLATE_LANGUAGES, translateTarget } from '@/shared/translateLanguages';
 import {
   Marked, Row, SearchGroup, SearchScopeProvider, SearchUnit, createSearchScope, matchTexts, useSearchUnit, type SearchScope,
 } from './settingsSearch';
@@ -102,6 +103,9 @@ export interface BrowserSettings {
   tabKeepAwakeUnsavedInput: boolean; // text typed and not sent
   tabExemptSites: string[]; // hosts left alone, subdomains included
 
+  // Translate Page (src/main/pageTranslate.ts)
+  translateTarget: string; // a code of TRANSLATE_LANGUAGES; '': the system's language
+
   // Content
   enableJavascript: boolean;
   enableImages: boolean;
@@ -155,6 +159,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   tabKeepAwakeBackgroundActivity: true,
   tabKeepAwakeUnsavedInput: true,
   tabExemptSites: [],
+  translateTarget: '',
   enableJavascript: true,
   enableImages: true,
   enableWebGL: true,
@@ -164,6 +169,11 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
 /* ────────────────────────────────────────────────────── */
 /*  Helpers                                               */
 /* ────────────────────────────────────────────────────── */
+
+/** Translate Page's languages by name. */
+const TRANSLATE_OPTIONS = TRANSLATE_LANGUAGES
+  .map((code) => ({ code, name: languageName(code) }))
+  .sort((a, b) => a.name.localeCompare(b.name));
 
 type Section = 'general' | 'appearance' | 'performance' | 'privacy' | 'permissions' | 'search' | 'downloads' | 'shortcuts' | 'about';
 
@@ -452,6 +462,22 @@ export function Settings() {
 
       <Row label="Close the window with its last tab" desc="Otherwise the window stays, with the home page">
         <Toggle value={settings().closeWindowWithLastTab} onChange={v => update('closeWindowWithLastTab', v)} />
+      </Row>
+
+      <Row
+        label="Translate pages to"
+        desc={`Translate Page${commandKeysText('page.translate') ? ` (${commandKeysText('page.translate')})` : ''} sends the page's text to Google Translate and shows it in this language`}
+        keywords="language translation google"
+      >
+        <select
+          class="Settings__select"
+          value={settings().translateTarget}
+          onChange={e => update('translateTarget', e.currentTarget.value)}
+        >
+          {/* The overlay's languages stand for the system's, which main reads (not compared) */}
+          <option value="">System language ({languageName(translateTarget('', navigator.languages))})</option>
+          <For each={TRANSLATE_OPTIONS}>{(o) => <option value={o.code}>{o.name}</option>}</For>
+        </select>
       </Row>
 
       <Show when={settings().hiddenRecommendations.length > 0}>

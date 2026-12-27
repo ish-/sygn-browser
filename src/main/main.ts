@@ -151,6 +151,7 @@ const DEFAULT_SETTINGS: Record<string, any> = {
   tabKeepAwakeBackgroundActivity: true,  // a title or icon that changes while hidden (unread counts)
   tabKeepAwakeUnsavedInput: true,        // text typed and not sent
   tabExemptSites: [],                    // hosts left alone, subdomains included
+  translateTarget: '', // Translate Page's language, a code of src/shared/translateLanguages.ts; '': the system's
 };
 
 function loadSettings(): Record<string, any> {
