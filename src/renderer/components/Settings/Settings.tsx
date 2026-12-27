@@ -27,6 +27,7 @@ import type { DefaultBrowserStatus, SitePermissionEntry } from '../../../preload
 import { accelerator as commandKeys } from '@/renderer/keyBindings';
 import { TITLE_BAR_BUTTONS, TitleBarButtonId } from '@/shared/titleBarButtons';
 import { siteSettingsUrl } from '@/shared/siteSettings';
+import { settingsSearchOf } from '@/shared/settingsPage';
 import { commandKeysText, formatAccelerator } from '@/renderer/components/Hotkeys/hotkeyGroups';
 import { KeyBindings } from '@/renderer/components/KeyBindings/KeyBindings';
 import { SearchEngines } from '@/renderer/components/SearchEngines/SearchEngines';
@@ -105,6 +106,7 @@ export interface BrowserSettings {
 
   // Translate Page (src/main/pageTranslate.ts)
   translateTarget: string; // a code of TRANSLATE_LANGUAGES; '': the system's language
+  translateLanguageShown: boolean; // not on this page: the page menu's Translate has opened it at the language (contextMenu.ts)
 
   // Content
   enableJavascript: boolean;
@@ -160,6 +162,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   tabKeepAwakeUnsavedInput: true,
   tabExemptSites: [],
   translateTarget: '',
+  translateLanguageShown: false,
   enableJavascript: true,
   enableImages: true,
   enableWebGL: true,
@@ -259,8 +262,17 @@ const TITLE_BAR_ICONS: Record<TitleBarButtonId, Component<{ size?: number; class
 
 export function Settings() {
   const [section, setSection] = createSignal<Section>('general');
-  /** The search in the header (settingsSearch.tsx): while something is typed, every section's matches. */
-  const [query, setQuery] = createSignal('');
+  /**
+   * The search in the header (settingsSearch.tsx): while something is typed, every section's matches.
+   * browser://settings?search=… types one (settingsPage.ts), also in the page already open.
+   */
+  const [query, setQuery] = createSignal(settingsSearchOf(window.location.hash) ?? '');
+  const searchFromHash = () => {
+    const search = settingsSearchOf(window.location.hash);
+    if (search !== null) setQuery(search);
+  };
+  window.addEventListener('hashchange', searchFromHash);
+  onCleanup(() => window.removeEventListener('hashchange', searchFromHash));
   const searching = () => query().trim() !== '';
   const scopes = Object.fromEntries(NAV_ITEMS.map(item => [item.id, createSearchScope(query, item.label)])) as Record<Section, SearchScope>;
   let searchInput: HTMLInputElement | undefined;

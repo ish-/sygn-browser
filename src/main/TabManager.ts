@@ -28,6 +28,7 @@ import { watchLinkHint, refreshLinkHint, linkHintContents } from './linkHint';
 import type { FilesAndLinks } from './localFiles';
 import { addressText, fileKind, titleIsFileName, withScheme } from '../shared/address';
 import { originLabel, settingsOrigin, siteSettingsOriginOf, siteSettingsUrl } from '../shared/siteSettings';
+import { isSettingsUrl, settingsSearchOf, settingsUrl } from '../shared/settingsPage';
 
 /** The scheme prefix used for internal browser pages. Change this constant to rename the protocol. */
 export const BROWSER_SCHEME = 'browser';
@@ -36,7 +37,8 @@ export const BROWSER_SCHEME = 'browser';
 function internalPageTitle(url: string): string {
   const site = siteSettingsOriginOf(url);
   if (site) return `Site Settings · ${originLabel(site)}`;
-  const page = url.replace(`${BROWSER_SCHEME}://`, '');
+  // Settings with a search (settingsPage.ts) is Settings
+  const page = url.replace(`${BROWSER_SCHEME}://`, '').split('?')[0];
   return page.charAt(0).toUpperCase() + page.slice(1);
 }
 
@@ -723,6 +725,7 @@ export class TabManager {
         },
         openInNewTabAndSwitch: (url) => owner().openTab(url, true, id),
         notice: (text, detail) => owner().showToast(text, detail),
+        showSettings: (search) => owner().showSettings(search, id),
       });
 
       // A page whose beforeunload cancels leaving (YouTube Music while it plays) asks, as Chrome
@@ -2301,9 +2304,16 @@ export class TabManager {
    * @param openerId A page the new tab is about: it goes right after it, and back returns there (backClosesTab).
    */
   private openInternalPage(url: string, openerId?: string): string {
-    // Find existing tab with this URL
+    // Find existing tab with this URL; Settings is one tab, whatever its search
     for (const [id, tab] of this.tabs.entries()) {
-      if (tab.url === url) {
+      if (tab.url === url || (isSettingsUrl(url) && isSettingsUrl(tab.url))) {
+        // A search asked for replaces the one shown, also when the user has typed another since:
+        // the page reads it from its hash (Settings.tsx), on hashchange or on a reload
+        if (settingsSearchOf(url) !== null) {
+          tab.url = url;
+          tab.navHistory = { entries: [url], currentIndex: 0 };
+          if (tab.view?.webContents && !tab.view.webContents.isDestroyed()) this.loadInternalPage(tab.view, url);
+        }
         this.switchToTab(id);
         return id;
       }
@@ -2326,8 +2336,12 @@ export class TabManager {
       this.openInternalPage(`${BROWSER_SCHEME}://home`);
   }
 
-  public showSettings() {
-      this.openInternalPage(`${BROWSER_SCHEME}://settings`);
+  /**
+   * browser://settings, `search` in its search when given (settingsUrl).
+   * @param openerId For a new Settings tab: right after that tab, and back returns there.
+   */
+  public showSettings(search?: string, openerId?: string) {
+      this.openInternalPage(settingsUrl(search), openerId);
   }
 
   /** browser://site-settings of the site of a tab, the active one by default, after that tab. False when its page has none (a browser:// page). */

@@ -1,10 +1,11 @@
 /**
  * The browser:// pages the omnibar suggests for typed text: internalPagesFor in
- * src/renderer/search/internalPages.ts.
+ * src/renderer/search/internalPages.ts. Settings with a search: src/shared/settingsPage.ts.
  */
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { INTERNAL_PAGES, internalPagesFor } from '../../src/renderer/search/internalPages.ts';
+import { isSettingsUrl, settingsSearchOf, settingsUrl } from '../../src/shared/settingsPage.ts';
 
 const names = (text: string) => internalPagesFor(text).map((p) => p.name);
 const ALL = INTERNAL_PAGES.map((p) => p.name);
@@ -56,5 +57,30 @@ describe('typed as a word', () => {
     assert.deepEqual(names('tings'), []);
     assert.deepEqual(names('home depot'), []);
     assert.deepEqual(names('settings '), ['settings']);
+  });
+});
+
+describe('Settings with a search', () => {
+  test('the URL carries the search, encoded; none without one', () => {
+    assert.equal(settingsUrl('Translate'), 'browser://settings?search=Translate');
+    assert.equal(settingsUrl('dark mode & more'), 'browser://settings?search=dark+mode+%26+more');
+    assert.equal(settingsUrl(), 'browser://settings');
+    assert.equal(settingsUrl(''), 'browser://settings');
+  });
+
+  test('read back from the URL or the page\'s hash', () => {
+    assert.equal(settingsSearchOf(settingsUrl('dark mode & more')), 'dark mode & more');
+    assert.equal(settingsSearchOf('#/settings?search=Translate'), 'Translate');
+    assert.equal(settingsSearchOf('browser://settings'), null);
+    assert.equal(settingsSearchOf('#/settings'), null);
+    assert.equal(settingsSearchOf('browser://site-settings?search=x'), null);
+  });
+
+  test('Settings is Settings with a search or without, and no other page', () => {
+    assert.ok(isSettingsUrl('browser://settings'));
+    assert.ok(isSettingsUrl('browser://settings?search=Translate'));
+    assert.ok(!isSettingsUrl('browser://site-settings?site=https://example.com'));
+    assert.ok(!isSettingsUrl('browser://settingsx'));
+    assert.ok(!isSettingsUrl('https://example.com/browser://settings'));
   });
 });

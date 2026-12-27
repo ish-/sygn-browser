@@ -3,11 +3,12 @@
  * test server, which answers as Google's endpoint does: each text piece in capitals, its tags
  * where they were, except for the answers in SPECIAL (moved tags, lost tags), and Russian text
  * as already Russian. The page keeps its own text nodes and elements; the original comes back.
+ * The page's right-click menu is kept instead of shown, as in mediamenu.test.ts.
  */
 import assert from 'node:assert/strict';
 import type * as http from 'node:http';
 import { after, before, beforeEach, test } from 'node:test';
-import { launch, type App } from './lib/app.ts';
+import { launch, sleep, type App } from './lib/app.ts';
 import { html, TestServer } from './lib/server.ts';
 
 let app: App;
@@ -63,6 +64,12 @@ before(async () => {
     env: { SYGN_TRANSLATE_URL: server.url('/translate') },
   });
   home = (await app.state()).openOrder[0];
+  // Menus kept, not shown
+  await app.eval((ctx) => {
+    const g = globalThis as any;
+    g.__e2eMenus = [];
+    ctx.electron.Menu.prototype.popup = function (this: Electron.Menu) { g.__e2eMenus.push(this); };
+  });
 });
 
 after(async () => {
@@ -212,4 +219,113 @@ test('browser:// pages are not translated', async () => {
   await app.hotkey('page.translate');
   await app.waitForToast('This page cannot be translated');
   assert.equal(requests.length, 0);
+});
+
+/**
+ * Right-clicks the tab's page at `selector`'s middle, or near its bottom right corner where the
+ * article has nothing, and returns the labels of the menu's items. Sent again while no menu comes,
+ * as mediamenu.test.ts does: a page that has just come to the front may drop the mouse down.
+ */
+async function menuAt(tab: string, selector?: string): Promise<string[]> {
+  const zoom = await app.eval((ctx, tab) => ctx.wc(tab)!.getZoomFactor(), tab);
+  const p = await app.inTab(tab, (s) => {
+    if (!s) return { x: innerWidth - 30, y: innerHeight - 30 };
+    const r = document.querySelector(s)!.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  }, selector ?? null);
+  const point = { x: Math.round(p.x * zoom), y: Math.round(p.y * zoom) };
+  const count = await app.eval(() => (globalThis as any).__e2eMenus.length as number);
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    await app.eval((ctx, tab, p) => {
+      const wc = ctx.wc(tab)!;
+      const base = { x: p.x, y: p.y, button: 'right', clickCount: 1 } as const;
+      wc.sendInputEvent({ type: 'mouseMove', x: p.x, y: p.y });
+      wc.sendInputEvent({ ...base, type: 'mouseDown' });
+      wc.sendInputEvent({ ...base, type: 'mouseUp' });
+    }, tab, point);
+    const sentAt = Date.now();
+    while (Date.now() - sentAt < 500) {
+      const labels = await app.eval((ctx, count) => {
+        const menus = (globalThis as any).__e2eMenus as Electron.Menu[];
+        return menus.length > count ? menus[menus.length - 1].items.map((i) => (i.type === 'separator' ? '-' : i.label)) : null;
+      }, count);
+      if (labels) return labels;
+      await sleep(25);
+    }
+    if (Date.now() > deadline) throw new Error(`No menu at ${selector ?? 'an empty spot'} in 5 s`);
+  }
+}
+
+/** Clicks the item `label` of the last menu. */
+const choose = (label: string) => app.eval((ctx, label) => {
+  const menus = (globalThis as any).__e2eMenus as Electron.Menu[];
+  const item = menus[menus.length - 1].items.find((i) => i.label === label);
+  if (!item) throw new Error(`no item ${label}`);
+  (item as any).click();
+}, label);
+
+/** As before the page's Translate was ever chosen. */
+const firstTime = () => app.eval((ctx) => { ctx.electron.ipcMain.emit('settings:set', {}, 'translateLanguageShown', false); });
+
+/** The text in the search of the Settings tab, once its page shows one. */
+const settingsSearch = (tab: string) => app.inTab(tab, () => (document.querySelector('.Settings__search-input') as HTMLInputElement | null)?.value ?? null);
+
+test('the page\'s menu: the first time Settings searched for Translate, then Translate and Show Original', async () => {
+  await firstTime();
+  const tab = await app.openTab(server.url('/article'));
+  assert.deepEqual(await menuAt(tab), ['Translate to Russian…']);
+  await choose('Translate to Russian…');
+
+  // Settings, after the page, the search typed and the language's row in it
+  const settings = await app.poll(() => app.eval((ctx) => {
+    const id = ctx.activeId();
+    return id && ctx.tab(id).url === 'browser://settings?search=Translate' ? id : null;
+  }), { what: 'Settings in front' });
+  assert.equal(await app.poll(() => settingsSearch(settings), { what: 'the search of Settings' }), 'Translate');
+  await app.poll(async () => (await app.pageText(settings)).includes('Translate pages to'), { what: 'the language row' });
+  assert.deepEqual(await app.eval((ctx, tab) => {
+    const m = ctx.mgr();
+    return [m.openOrder.indexOf(ctx.activeId()) - m.openOrder.indexOf(tab), ctx.tab(ctx.activeId()!).title, ctx.settings().translateLanguageShown];
+  }, tab), [1, 'Settings', true]);
+  assert.equal(requests.length, 0, 'nothing translated yet');
+
+  // From now on it translates, and shows the original again
+  await app.eval((ctx, tab) => ctx.mgr().switchToTab(tab), tab);
+  assert.deepEqual(await menuAt(tab), ['Translate to Russian']);
+  await choose('Translate to Russian');
+  await app.poll(async () => (await text(tab, 'h1')) === 'HELLO THERE', { what: 'the translation' });
+  assert.deepEqual(await menuAt(tab), ['Show Original']);
+  await choose('Show Original');
+  await app.poll(async () => (await text(tab, 'h1')) === 'Hello there', { what: 'the original' });
+
+  // Not on a link, nor in a selection
+  assert.ok(!(await menuAt(tab, '#intro a')).some((l) => l.startsWith('Translate')));
+  await app.inTab(tab, () => getSelection()!.selectAllChildren(document.querySelector('h1')!));
+  assert.deepEqual(await menuAt(tab, 'h1'), ['Copy']);
+});
+
+test('an open Settings tab gets the search, and stays the one Settings tab', async () => {
+  await firstTime();
+  const settings = await app.eval((ctx) => { ctx.mgr().showSettings(); return ctx.activeId()!; });
+  await app.poll(async () => (await settingsSearch(settings)) !== null, { what: 'the search of Settings' });
+  // The user's own search, typed before
+  await app.inTab(settings, () => {
+    const input = document.querySelector('.Settings__search-input') as HTMLInputElement;
+    input.value = 'dark';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  assert.equal(await settingsSearch(settings), 'dark');
+
+  const tab = await app.openTab(server.url('/article'));
+  await menuAt(tab);
+  await choose('Translate to Russian…');
+  await app.poll(async () => (await app.eval((ctx) => ctx.activeId())) === settings, { what: 'the open Settings in front' });
+  await app.poll(async () => (await settingsSearch(settings)) === 'Translate', { what: 'the search replaced' });
+
+  // Settings without a search goes to the same tab, its search as it is
+  await app.eval((ctx, tab) => ctx.mgr().switchToTab(tab), tab);
+  await app.eval((ctx) => ctx.mgr().showSettings());
+  assert.deepEqual(await app.eval((ctx) => [ctx.activeId(), ctx.mgr().openOrder.filter((id: string) => ctx.tab(id).url.startsWith('browser://settings')).length]), [settings, 1]);
+  assert.equal(await settingsSearch(settings), 'Translate');
 });

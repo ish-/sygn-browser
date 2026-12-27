@@ -2,13 +2,16 @@ import { BrowserWindow, Menu, MenuItem, WebContents, MenuItemConstructorOptions,
 import { getExtensionContextMenuItems } from './extensions';
 import { downloadAsked } from './downloads';
 import { mediaItems } from './mediaMenu';
+import { isTranslated, toggleTranslation } from './pageTranslate';
+import { languageName } from '../shared/translateLanguages';
 
 /*
  * Right-click menus. Editing only in a text field, Copy for a selection. A web page's (`page`
- * given) adds the link's items, an image's, a video's, an audio's or a canvas's (mediaMenu.ts) and
- * the items of extensions, and shows nothing where there is none of these. The browser's own pages
- * (the overlay) have only the editing; their lists show their own (popupListMenu,
- * `ui:context-menu`) and cancel this one. Neither has Reload (⌘R) or Inspect Element (DevTools: ⌘⌥I).
+ * given) adds the link's items, an image's, a video's, an audio's or a canvas's (mediaMenu.ts),
+ * Translate where none of these applies (translateItems) and the items of extensions. The
+ * browser's own pages (the overlay) have only the editing; their lists show their own
+ * (popupListMenu, `ui:context-menu`) and cancel this one. Neither has Reload (⌘R) or Inspect
+ * Element (DevTools: ⌘⌥I).
  */
 
 /** What a web page's menu does through its tab (TabManager). */
@@ -18,6 +21,8 @@ export interface PageMenuHandlers {
   openInNewTabAndSwitch: (url: string) => void;
   /** A notice in the tab's window (toast.ts). */
   notice: (text: string, detail?: string) => void;
+  /** browser://settings with `search` in its search, in the tab's window (TabManager.showSettings). */
+  showSettings: (search: string) => void;
 }
 
 interface ContextMenuHost {
@@ -25,6 +30,11 @@ interface ContextMenuHost {
   openInNewWindow: (url: string) => void;
   /** The default search engine, for Search … for Image. */
   searchEngine: () => { name: string; url: string };
+  /** Translate Page's language: the setting `translateTarget`, the system's for '' (translateLanguages.ts). */
+  translateTarget: () => string;
+  /** Whether Translate has opened Settings at the language once (setting `translateLanguageShown`). */
+  translateLanguageShown: () => boolean;
+  setTranslateLanguageShown: () => void;
 }
 
 let host: ContextMenuHost | null = null;
@@ -61,6 +71,30 @@ function editItems(params: Electron.ContextMenuParams): Template {
     ];
   }
   return params.selectionText ? [{ role: 'copy' }] : [];
+}
+
+/**
+ * Translate Page where nothing else of the page is clicked (no link, media, text field or
+ * selection), as Chrome has it: Translate to {language}, or Show Original on a translated tab.
+ * The first time it opens Settings searched for "Translate" instead, the language in view, and
+ * translates from the next time on; the hotkey and the palette translate at once (commands.ts).
+ */
+function translateItems(webContents: WebContents, params: Electron.ContextMenuParams, page: PageMenuHandlers): Template {
+  const spot = !params.linkURL && params.mediaType === 'none' && !params.isEditable && !params.selectionText;
+  // A page Translate Page translates: as the command checks it
+  if (!host || !spot || !/^(https?|file):/i.test(webContents.getURL())) return [];
+  const target = host.translateTarget();
+  const translate = () => toggleTranslation(webContents, target, page.notice);
+  if (isTranslated(webContents)) return [{ label: 'Show Original', click: translate }];
+  const label = `Translate to ${languageName(target)}`;
+  if (host.translateLanguageShown()) return [{ label, click: translate }];
+  return [{
+    label: `${label}…`,
+    click: () => {
+      host?.setTranslateLanguageShown();
+      page.showSettings('Translate');
+    },
+  }];
 }
 
 export function registerContextMenu(webContents: WebContents, page?: PageMenuHandlers) {
@@ -111,6 +145,8 @@ export function registerContextMenu(webContents: WebContents, page?: PageMenuHan
     }), { type: 'separator' });
 
     template.push(...editItems(params), { type: 'separator' });
+
+    template.push(...translateItems(webContents, params, page), { type: 'separator' });
 
     // chrome.contextMenus items registered by extensions
     template.push(...getExtensionContextMenuItems(webContents, params));

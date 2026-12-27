@@ -54,6 +54,7 @@ import { loadClosedTabs, onReopenWindow, onReopenSpace, pushClosed, flushClosedT
 import { migrateSearchSettings, normalizeSearchSettings, searchEnginesInfo } from './searchEngines';
 import { setupSearchSuggest } from './searchSuggest';
 import { SEARCH_DEFAULTS, defaultEngine } from '../shared/searchEngines';
+import { translateTarget } from '../shared/translateLanguages';
 import { quitMenuItem } from './confirmQuit';
 import { isOutsideAddress } from '../shared/address';
 
@@ -152,6 +153,7 @@ const DEFAULT_SETTINGS: Record<string, any> = {
   tabKeepAwakeUnsavedInput: true,        // text typed and not sent
   tabExemptSites: [],                    // hosts left alone, subdomains included
   translateTarget: '', // Translate Page's language, a code of src/shared/translateLanguages.ts; '': the system's
+  translateLanguageShown: false, // the page menu's Translate has opened Settings at the language once: from then on it translates (contextMenu.ts)
 };
 
 function loadSettings(): Record<string, any> {
@@ -1638,10 +1640,13 @@ app.whenReady().then(async () => {
     setting: (key) => browserSettings[key],
     toggleTitleBar,
   });
-  // A page's right-click: Open Link in New Window, Search … for Image with the default engine
+  // A page's right-click: Open Link in New Window, Search … for Image with the default engine, Translate
   setupContextMenu({
     openInNewWindow: (url) => createWindowWithUrls([url]),
     searchEngine: () => defaultEngine(browserSettings.searchEngines, browserSettings.defaultSearchEngine),
+    translateTarget: () => translateTarget(browserSettings.translateTarget, app.getPreferredSystemLanguages()),
+    translateLanguageShown: () => browserSettings.translateLanguageShown === true,
+    setTranslateLanguageShown: () => applySetting('translateLanguageShown', true),
   });
   // Before the first menu: its accelerators are the user's hotkeys
   loadKeyBindings(keyBindingsChanged);
