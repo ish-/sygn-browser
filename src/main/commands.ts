@@ -24,9 +24,14 @@ const isMac = process.platform === 'darwin';
 export interface CommandHost {
   managerFor(win: BrowserWindow): TabManager | undefined;
   createWindow(): void;
-  /** A new window, as ⌘N opens it, but without a tab of its own until one is added before it loads. */
-  openWindow(): BrowserWindow;
-  /** The browser window that was in front before `win`, else any other. */
+  /** A new private window (privateBrowsing.ts), as ⌘⇧N opens it. */
+  createPrivateWindow(): void;
+  /**
+   * A new window, as ⌘N opens it, but without a tab of its own until one is added before it loads;
+   * with `isPrivate`, a private one.
+   */
+  openWindow(isPrivate?: boolean): BrowserWindow;
+  /** The browser window that was in front before `win`, else any other: private if `win` is, else not. */
   previousWindow(win: BrowserWindow): BrowserWindow | undefined;
   /** Show the nth space in `win` (9: the last), or bring the window that shows it to the front. False when there is none. */
   showSpaceByNumber(win: BrowserWindow, n: number): boolean;
@@ -108,7 +113,8 @@ export function copyLink(manager: TabManager, url: string, title: string, markdo
 function moveToNewWindow(manager: TabManager, id?: string) {
   if (!host) return;
   if (manager.getTabsCount() < 2) return manager.showToast('This is the only tab in the window');
-  const target = host.managerFor(host.openWindow());
+  // A private window's tab goes to a new private window: its page keeps its session.
+  const target = host.managerFor(host.openWindow(manager.isPrivate));
   if (target) manager.moveTabTo(target, id);
 }
 
@@ -124,6 +130,7 @@ function moveToOtherWindow(win: BrowserWindow, manager: TabManager, id?: string)
 function sayShared(manager: TabManager, shared: AgentShareResult) {
   if (shared.result === 'shared') manager.showToast('Tab shared with agents', siteLabel(shared.site));
   else if (shared.result === 'stopped') manager.showToast('Tab no longer shared with agents');
+  else if (shared.result === 'private') manager.showToast('Tabs of a private window are not shared with agents');
   else manager.showToast('This page cannot be shared with agents');
 }
 
@@ -252,6 +259,7 @@ const HANDLERS: Record<CommandId, (ctx: CommandContext) => void> = {
   'view.windowControls': ({ win }) => host?.toggleTitleBar(win),
 
   'window.new': () => host?.createWindow(),
+  'window.newPrivate': () => host?.createPrivateWindow(),
 
   'space.new': ({ win, manager }) => {
     if (win && manager) host?.newSpace(win);

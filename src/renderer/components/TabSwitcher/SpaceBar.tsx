@@ -18,6 +18,9 @@ import './SpaceBar.css';
  * colour field (Custom…), which shows it live while the system's picker is open. Icons are dragged
  * sideways to reorder the spaces (spaces:move),
  * with pointer events as the tab rows are (tabDrag.ts): the row captures the pointer.
+ *
+ * A private window's row (src/main/privateBrowsing.ts) holds its own space alone, which says so:
+ * no "+", no editor or menu, and no other space to go to.
  */
 
 /** How far the pointer moves sideways before a press on an icon becomes a drag, not a click. */
@@ -41,6 +44,7 @@ function lastGrapheme(text: string): string {
 
 function tooltip(space: SpaceRowInfo): string {
   const tabs = `${space.tabCount} ${space.tabCount === 1 ? 'tab' : 'tabs'}`;
+  if (space.private) return `Private window (${tabs}): no history, and its cookies and site data go when the last private window closes`;
   const where = space.elsewhere ? ' · in another window' : '';
   const keys = space.number ? commandKeysText(`space.select${space.number}` as CommandId) : undefined;
   const what = space.name ?? `Unnamed space${space.activeTitle ? `: ${space.activeTitle}` : ''}`;
@@ -180,6 +184,7 @@ export function SpaceBar(props: SpaceBarProps) {
   const current = () => spaces().find((s) => s.current);
 
   const edit = (space: SpaceRowInfo, field: EditField) => {
+    if (space.private) return;
     setName(space.name ?? '');
     setIcon(space.icon ?? '');
     setColor(space.color ?? '');
@@ -233,6 +238,7 @@ export function SpaceBar(props: SpaceBarProps) {
   onCleanup(() => clearTimeout(colorTimer));
 
   const menu = async (space: SpaceRowInfo) => {
+    if (space.private) return;
     const choice = await window.browserAPI?.showContextMenu([
       { id: 'name', label: space.name ? 'Rename…' : 'Name Space…' },
       { id: 'icon', label: 'Change Icon…' },
@@ -363,21 +369,23 @@ export function SpaceBar(props: SpaceBarProps) {
             </button>
           )}
         </For>
-        <button
-          type="button"
-          class="SpaceBar__add"
-          title="New space"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => window.browserAPI?.spacesNew()}
-        >
-          <Plus size={16} />
-        </button>
+        <Show when={!current()?.private}>
+          <button
+            type="button"
+            class="SpaceBar__add"
+            title="New space"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => window.browserAPI?.spacesNew()}
+          >
+            <Plus size={16} />
+          </button>
+        </Show>
         <Show when={current()}>
           {(space) => (
             <button
               type="button"
-              class={`SpaceBar__title ${space().name ? '' : '--unnamed'}`}
-              title={space().name ? 'Rename this space' : 'Name this space: a named space stays when its window closes'}
+              class={`SpaceBar__title ${space().name || space().private ? '' : '--unnamed'}`}
+              title={space().private ? tooltip(space()) : space().name ? 'Rename this space' : 'Name this space: a named space stays when its window closes'}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => edit(space(), 'name')}
               onContextMenu={(e) => {
@@ -386,7 +394,7 @@ export function SpaceBar(props: SpaceBarProps) {
                 void menu(space());
               }}
             >
-              {space().name ?? 'Unnamed space'}
+              {space().private ? 'Private window' : space().name ?? 'Unnamed space'}
             </button>
           )}
         </Show>

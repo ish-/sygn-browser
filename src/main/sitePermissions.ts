@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { writeFileAtomic } from './writeFileAtomic';
 import { noteMediaCapture } from './tabLifecycle';
+import { onPrivateSession } from './privateBrowsing';
 
 /*
  * Site permissions: camera, microphone, location and the rest.
@@ -13,6 +14,11 @@ import { noteMediaCapture } from './tabLifecycle';
  *
  * Decisions are keyed by the top-level site, as in Chrome: a cross-origin iframe
  * that the page let in with `allow="camera"` asks on behalf of the page.
+ *
+ * Private windows (privateBrowsing.ts) get the same handlers on their session. Their decisions
+ * stay in memory (`privateDecisions`) until the last private window closes, and the prompt offers
+ * no "Remember". A site blocked in the profile is blocked there too; one allowed asks again, as
+ * Chrome does (from memory of Chrome's incognito, not checked against it).
  */
 
 export type Decision = 'allow' | 'block';
@@ -126,6 +132,8 @@ const FILE = path.join(app.getPath('userData'), 'site-permissions.json');
 let remembered: DecisionMap = load();
 /** Decisions made with "Remember" unchecked: they last until quit. */
 const untilQuit: DecisionMap = {};
+/** Decisions made in private windows: until the last of them closes (forgetPrivatePermissions). */
+let privateDecisions: DecisionMap = {};
 
 function load(): DecisionMap {
   try {
@@ -144,8 +152,10 @@ function save() {
   }
 }
 
-function lookup(origin: string, key: string): Decision | undefined {
-  return untilQuit[origin]?.[key] ?? remembered[origin]?.[key];
+function lookup(origin: string, key: string, isPrivate = false): Decision | undefined {
+  const decision = untilQuit[origin]?.[key] ?? remembered[origin]?.[key];
+  if (!isPrivate) return decision;
+  return privateDecisions[origin]?.[key] ?? (decision === 'block' ? 'block' : undefined);
 }
 
 function forget(map: DecisionMap, origin: string, key: string) {
@@ -235,21 +245,21 @@ function displayName(site: string): string {
 }
 
 /** Undecided keys of a request, or a verdict when nothing is left to ask. */
-function evaluate(site: string, keys: string[]): boolean | string[] {
-  const decisions = keys.map((k) => lookup(site, k));
+function evaluate(site: string, keys: string[], isPrivate: boolean): boolean | string[] {
+  const decisions = keys.map((k) => lookup(site, k, isPrivate));
   if (decisions.includes('block')) return false;
   const undecided = keys.filter((_, i) => decisions[i] === undefined);
   return undecided.length === 0 ? true : undecided;
 }
 
-function prompt(wc: WebContents, site: string, keys: string[], details: Record<string, any>): Promise<boolean> {
-  const id = `${site}|${keys.join(',')}`;
+function prompt(wc: WebContents, site: string, keys: string[], details: Record<string, any>, isPrivate: boolean): Promise<boolean> {
+  const id = `${isPrivate ? 'private|' : ''}${site}|${keys.join(',')}`;
   const pending = pendingPrompts.get(id);
   if (pending) return pending;
 
   const result = promptQueue.then(async () => {
     // An earlier prompt may have decided these keys already.
-    const state = evaluate(site, keys);
+    const state = evaluate(site, keys, isPrivate);
     if (typeof state === 'boolean') return state;
     if (wc.isDestroyed()) return false;
 
@@ -271,8 +281,8 @@ function prompt(wc: WebContents, site: string, keys: string[], details: Record<s
       buttons: ['Allow', 'Block'],
       defaultId: 1,
       cancelId: 1,
-      checkboxLabel: 'Remember for this site',
-      checkboxChecked: true,
+      // A private window remembers nothing past its session.
+      ...(isPrivate ? {} : { checkboxLabel: 'Remember for this site', checkboxChecked: true }),
     };
     const win = host.windowFor(wc);
     const { response, checkboxChecked } = win
@@ -280,6 +290,10 @@ function prompt(wc: WebContents, site: string, keys: string[], details: Record<s
       : await dialog.showMessageBox(options);
 
     const decision: Decision = response === 0 ? 'allow' : 'block';
+    if (isPrivate) {
+      for (const key of state) (privateDecisions[site] ??= {})[key] = decision;
+      return decision === 'allow';
+    }
     for (const key of state) record(site, key, decision, checkboxChecked);
     if (checkboxChecked) save();
     host.onChange();
@@ -299,44 +313,53 @@ function prompt(wc: WebContents, site: string, keys: string[], details: Record<s
 /* ────── Handlers ────── */
 
 /** An ALWAYS_ALLOW permission the site was refused on browser://site-settings. */
-function refused(site: string, permission: string): boolean {
+function refused(site: string, permission: string, isPrivate: boolean): boolean {
   const key = BLOCKABLE[permission];
-  return key !== undefined && lookup(site, key) === 'block';
+  return key !== undefined && lookup(site, key, isPrivate) === 'block';
 }
 
-async function decideRequest(wc: WebContents, permission: string, details: Record<string, any>): Promise<boolean> {
+async function decideRequest(wc: WebContents, permission: string, details: Record<string, any>, isPrivate: boolean): Promise<boolean> {
   const site = siteOf(wc, details.requestingUrl);
   if (!site) return false;
   if (isTrusted(site)) return true;
-  if (ALWAYS_ALLOW.has(permission)) return !refused(site, permission);
+  if (ALWAYS_ALLOW.has(permission)) return !refused(site, permission, isPrivate);
 
   const keys = keysFor(permission, details);
   if (keys.length === 0) return false;
-  const state = evaluate(site, keys);
-  return typeof state === 'boolean' ? state : prompt(wc, site, keys, details);
+  const state = evaluate(site, keys, isPrivate);
+  return typeof state === 'boolean' ? state : prompt(wc, site, keys, details, isPrivate);
 }
 
-function decideCheck(wc: WebContents | null, permission: string, requestingOrigin: string, details: Record<string, any>): boolean {
+function decideCheck(wc: WebContents | null, permission: string, requestingOrigin: string, details: Record<string, any>, isPrivate: boolean): boolean {
   const site = siteOf(wc, details.requestingUrl ?? requestingOrigin);
   if (!site) return false;
   if (isTrusted(site)) return true;
-  if (ALWAYS_ALLOW.has(permission)) return !refused(site, permission);
+  if (ALWAYS_ALLOW.has(permission)) return !refused(site, permission, isPrivate);
 
   // An undecided permission reads as denied: Electron's check is a boolean, there is
   // no "prompt" state. The request path still asks (see decideRequest).
   const keys = keysFor(permission, details);
   if (permission === 'media' && (details.mediaType ?? 'unknown') === 'unknown') {
-    return keys.some((k) => lookup(site, k) === 'allow');
+    return keys.some((k) => lookup(site, k, isPrivate) === 'allow');
   }
-  return keys.length > 0 && keys.every((k) => lookup(site, k) === 'allow');
+  return keys.length > 0 && keys.every((k) => lookup(site, k, isPrivate) === 'allow');
 }
 
-/** Install the handlers on the default session. Call before any tab is created. */
+/** Install the handlers on the default session, and on each private window's session as it is made. Call before any tab is created. */
 export function setupSitePermissions(h: SitePermissionsHost) {
   host = h;
-  const ses = session.defaultSession;
+  handlePermissions(session.defaultSession, false);
+  onPrivateSession((ses) => handlePermissions(ses, true));
+}
+
+/** The last private window closed: its decisions go. */
+export function forgetPrivatePermissions() {
+  privateDecisions = {};
+}
+
+function handlePermissions(ses: Electron.Session, isPrivate: boolean) {
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
-    decideRequest(wc, permission, details as Record<string, any>).then((allowed) => {
+    decideRequest(wc, permission, details as Record<string, any>, isPrivate).then((allowed) => {
       // A page using the camera or microphone does not freeze, sleep or get archived (tabLifecycle.ts).
       if (allowed && permission === 'media' && !wc.isDestroyed()) noteMediaCapture(wc);
       callback(allowed);
@@ -346,7 +369,7 @@ export function setupSitePermissions(h: SitePermissionsHost) {
     });
   });
   ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) =>
-    decideCheck(wc, permission, requestingOrigin, details as Record<string, any>)
+    decideCheck(wc, permission, requestingOrigin, details as Record<string, any>, isPrivate)
   );
 }
 

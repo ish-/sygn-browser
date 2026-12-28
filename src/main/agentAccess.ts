@@ -171,7 +171,9 @@ export type AgentShareResult =
   | { result: 'shared'; site: string }
   | { result: 'stopped' }
   /** A browser:// page, which is never shared, or a page without a site (about:blank, data:). */
-  | { result: 'unavailable' };
+  | { result: 'unavailable' }
+  /** A private window's tab (privateBrowsing.ts): never shared. */
+  | { result: 'private' };
 
 /**
  * Share Tab with Agent, on the tab in front, or on the page `wc` (a tab's menu in the switcher):
@@ -179,6 +181,7 @@ export type AgentShareResult =
  * tab moved to.
  */
 export function toggleAgentAccess(manager: TabManager, wc?: WebContents): AgentShareResult {
+  if (manager.isPrivate) return { result: 'private' };
   const tab = manager.agentTabs().find((t) => (wc ? t.webContents === wc : t.active));
   const site = tab ? siteOf(tab.webContents.getURL()) : null;
   if (!tab) return { result: 'unavailable' };
@@ -247,10 +250,10 @@ function windowOf(wc: WebContents): BrowserWindow | undefined {
   return managers().find((m) => m.hasTabWebContents(wc.id))?.window() ?? undefined;
 }
 
-/** The window an agent's new tab goes to, and the space it shows: the focused browser window, else any. */
+/** The window an agent's new tab goes to, and the space it shows: the focused browser window, else any; never a private one. */
 function targetManager(): [BrowserWindow, TabManager] | undefined {
   const focused = BrowserWindow.getFocusedWindow();
-  const shown = managers().filter((m) => m.window());
+  const shown = managers().filter((m) => m.window() && !m.isPrivate);
   const manager = shown.find((m) => m.window() === focused) ?? shown[0];
   const win = manager?.window();
   return win && manager ? [win, manager] : undefined;

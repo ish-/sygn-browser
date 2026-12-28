@@ -113,6 +113,8 @@ export const COMMANDS = {
   },
 
   'window.new': { title: 'New Window', category: 'Window', accelerator: 'CmdOrCtrl+N' },
+  // Chrome's keys: a window whose pages leave nothing on disk (src/main/privateBrowsing.ts)
+  'window.newPrivate': { title: 'New Private Window', category: 'Window', accelerator: 'CmdOrCtrl+Shift+N' },
 
   // A new unnamed space, shown in this window (src/main/spaces.ts)
   'space.new': { title: 'New Space', category: 'Spaces' },

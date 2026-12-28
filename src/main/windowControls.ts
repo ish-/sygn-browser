@@ -64,6 +64,8 @@ export interface TitleBarInfo {
   agent?: AgentTabState;
   /** The colour of the space the window shows (spaces.ts): the strip and the page border take it, whatever the colour settings say. */
   spaceColor?: string;
+  /** A private window (privateBrowsing.ts): the strip says so, and shows no extension icons. */
+  private?: boolean;
 }
 
 /** Setting `titleBarColor`: the system's light/dark grey, the active page's colour, or `titleBarCustomColor`. */

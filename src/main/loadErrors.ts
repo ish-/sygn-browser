@@ -2,6 +2,7 @@ import { app, ipcMain, net, Session, WebContents } from 'electron';
 import path from 'path';
 import { CertExceptions } from './certExceptions';
 import { shortcut } from './titleBarPage';
+import { isPrivatePage } from './privateBrowsing';
 
 /**
  * Pages that failed to load, and certificate errors the user may step over.
@@ -18,6 +19,8 @@ import { shortcut } from './titleBarPage';
  * that certificate and that error, for 7 days and over restarts, as Chrome does (certExceptions.ts),
  * and reloads. Subframes and subresources with an invalid certificate are refused unless their host
  * has such an exception. A host under HSTS gets no way past the error, as in Chrome (hstsApplies).
+ * In a private window (privateBrowsing.ts) the exception stays in memory (`privateExceptions`) until
+ * the last private window closes; the profile's exceptions hold there too.
  */
 
 /** What the error page shows. Sent to preload-tab. */
@@ -67,6 +70,9 @@ const refused = new WeakMap<WebContents, CertificateErrorInfo & { url: string }>
 const waiting = new WeakMap<WebContents, (info: LoadErrorInfo) => void>();
 /** Certificates the user chose to proceed with. */
 const exceptions = new CertExceptions(path.join(app.getPath('userData'), 'certificate-exceptions.json'));
+/** Those chosen in private windows: `host|fingerprint|error`, never saved (forgetPrivateCertExceptions). */
+const privateExceptions = new Set<string>();
+const exceptionKey = (host: string, fingerprint: string, error: string) => `${host}|${fingerprint}|${error}`;
 
 /** How long an error page waits for its did-fail-load. */
 const WAIT_MS = 2000;
@@ -117,6 +123,11 @@ export function clearCertExceptions(): void {
   exceptions.clear();
 }
 
+/** The last private window closed. */
+export function forgetPrivateCertExceptions(): void {
+  privateExceptions.clear();
+}
+
 /** Whether the tab shows an error page (its title is then not a page to keep in history). */
 export function showsLoadError(wc: WebContents): boolean {
   return errors.has(wc);
@@ -135,7 +146,9 @@ export function watchLoadErrors(wc: WebContents, onFailed: () => void): void {
     // a SIGSEGV of the whole browser (Electron 45.8, App::AllowCertificateError).
     const callback = (allow: boolean) => setImmediate(() => cb(allow));
     const host = hostOf(url);
-    if (exceptions.has(host, certificate.fingerprint, error)) {
+    const accepted = exceptions.has(host, certificate.fingerprint, error)
+      || (isPrivatePage(wc) && privateExceptions.has(exceptionKey(host, certificate.fingerprint, error)));
+    if (accepted) {
       callback(true);
       return;
     }
@@ -205,7 +218,8 @@ export function setupLoadErrors(): void {
   ipcMain.on('load-error:proceed', (event) => {
     const cert = errors.get(event.sender)?.certificate;
     if (!cert || cert.hsts !== false) return;
-    exceptions.add(cert.host, cert.fingerprint, cert.error);
+    if (isPrivatePage(event.sender)) privateExceptions.add(exceptionKey(cert.host, cert.fingerprint, cert.error));
+    else exceptions.add(cert.host, cert.fingerprint, cert.error);
     console.log(`[LoadErrors] proceeding to ${cert.host} despite ${cert.error}`);
     event.sender.reload();
   });

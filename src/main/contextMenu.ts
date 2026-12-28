@@ -26,8 +26,8 @@ export interface PageMenuHandlers {
 }
 
 interface ContextMenuHost {
-  /** Open a URL as the one tab of a new window (main.ts: createWindowWithUrls). */
-  openInNewWindow: (url: string) => void;
+  /** Open a URL as the one tab of a new window (main.ts: createWindowWithUrls), private if `from`'s page is. */
+  openInNewWindow: (url: string, from: WebContents) => void;
   /** The default search engine, for Search … for Image. */
   searchEngine: () => { name: string; url: string };
   /** Translate Page's language: the setting `translateTarget`, the system's for '' (translateLanguages.ts). */
@@ -120,7 +120,7 @@ export function registerContextMenu(webContents: WebContents, page?: PageMenuHan
         },
         {
           label: 'Open Link in New Window',
-          click: () => host?.openInNewWindow(params.linkURL)
+          click: () => host?.openInNewWindow(params.linkURL, webContents)
         },
         {
           label: 'Copy Link Address',

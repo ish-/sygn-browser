@@ -14,6 +14,8 @@ import type { TabManager } from './TabManager';
  *
  * Extensions live in the default session, next to every tab and the overlay.
  * The overlay lists their actions in the 'extensions' UI mode (Cmd+Shift+E).
+ * Private windows (privateBrowsing.ts) are out of their reach: Electron loads no extension into a
+ * session in memory, their tabs are never tracked, and a tab an extension opens goes elsewhere.
  */
 
 export interface ExtensionsHost {
@@ -61,8 +63,11 @@ function syncing<T>(fn: () => T): T {
 }
 
 function windowFor(host: ExtensionsHost, windowId?: number): BrowserWindow {
+  // Never a private window: an extension's tab there would run in the private session.
+  const usable = (win: BrowserWindow | null | undefined): win is BrowserWindow => !!win && !host.getManager(win)?.isPrivate;
   const byId = typeof windowId === 'number' ? BrowserWindow.fromId(windowId) : null;
-  return byId || BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0] || host.createWindow([]);
+  const focused = BrowserWindow.getFocusedWindow();
+  return (usable(byId) ? byId : null) || (usable(focused) ? focused : null) || BrowserWindow.getAllWindows().find((w) => usable(w) && host.getManager(w)) || host.createWindow([]);
 }
 
 async function confirmInstall(details: {
@@ -217,7 +222,8 @@ export function extensionsLibrary(): unknown {
 
 /** Make a tab's webContents visible to chrome.tabs / chrome.windows. */
 export function trackTab(wc: Electron.WebContents, win: BaseWindow) {
-  if (!extensions || wc.isDestroyed()) return;
+  // The library throws for a page of another session (a private window's, privateBrowsing.ts).
+  if (!extensions || wc.isDestroyed() || wc.session !== session.defaultSession) return;
   syncing(() => extensions!.addTab(wc, win));
 }
 
@@ -244,7 +250,7 @@ interface LibraryStore {
 
 /** Tell extensions which tab is now active in its window. */
 export function markActiveTab(wc: Electron.WebContents) {
-  if (!extensions || wc.isDestroyed()) return;
+  if (!extensions || wc.isDestroyed() || wc.session !== session.defaultSession) return;
   syncing(() => extensions!.selectTab(wc));
 }
 

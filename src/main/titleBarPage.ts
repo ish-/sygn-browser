@@ -15,7 +15,9 @@
  * The buttons, their tooltips (what each is for, with its hotkey) and which of them
  * Settings can hide are in src/shared/titleBarButtons.ts.
  *
- * Main pushes { url, title, favicon, file, loading, canGoBack, canGoForward, backClosesTab, pinned, color, maximized, hidden,
+ * A private window (privateBrowsing.ts) shows "Private" before the title, and no extension icons.
+ *
+ * Main pushes { url, title, favicon, file, loading, canGoBack, canGoForward, backClosesTab, pinned, color, private, maximized, hidden,
  * extensionKeys, hiddenExtensions, framed, stripHeight, fullScreen, downloads }
  * with update(), and between updates the Downloads button's state with showDownloads() (the running downloads'
  * progress under a bobbing arrow) and downloadStarted() (a file drops in).
@@ -317,6 +319,12 @@ const HTML = `<!DOCTYPE html>
     font: 600 10px/16px -apple-system, system-ui, sans-serif; color: #fff; background: #7c3aed;
   }
   #agent.paused { color: var(--fg); background: transparent; box-shadow: inset 0 0 0 1px var(--muted); }
+  /* A private window (privateBrowsing.ts), before the page's title */
+  #private {
+    flex: none; margin-right: 6px;
+    padding: 0 6px; border-radius: 4px; white-space: nowrap;
+    font: 600 10px/16px -apple-system, system-ui, sans-serif; color: var(--fg); box-shadow: inset 0 0 0 1px var(--muted);
+  }
   /* Close Tab, right after the URL: stays while the URL gives way. */
   #close-tab { flex: none; width: 20px; margin-left: 2px; }
 </style>
@@ -332,6 +340,7 @@ const HTML = `<!DOCTYPE html>
     ${button('reload', '', 'reload', 'stop')}
   </div>
   <div id="middle">
+    <span id="private" hidden title="Private window: no history, and its cookies and site data go when the last private window closes">Private</span>
     <div id="page" class="field" hidden>
       <span id="page-icon" class="globe"><img alt="" draggable="false">${FALLBACK_ICONS.map(svg).join('')}<span id="spin"></span></span>
       <span id="title-text"></span><span id="url"></span>
@@ -516,6 +525,9 @@ const HTML = `<!DOCTYPE html>
     const hidden = info.hidden || [];
     for (const id in TIPS) $(id).hidden = hidden.includes(id);
     showAgent(info.agent);
+    // Extensions do not run in private windows: no icons of theirs
+    $('private').hidden = !info.private;
+    $('extension-icons').hidden = !!info.private;
     showExtensionNotice(info.extensionNotice);
     showDownloads(info.downloads);
     extensionKeys = info.extensionKeys || {};

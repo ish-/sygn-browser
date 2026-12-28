@@ -24,6 +24,11 @@ export interface SpaceInfo {
   icon?: string;
   /** `#rrggbb` from src/shared/spaceColors.ts: the title bar and the page border take it (windowControls.ts). */
   color?: string;
+  /**
+   * A private window's space (privateBrowsing.ts): its pages run in a session kept in memory, and
+   * it is never saved, listed in another window's row, counted by ⌃1 – ⌃9 or shown in another window.
+   */
+  private?: boolean;
 }
 
 /** A space as session.json and ⌘⇧T keep it. */
@@ -65,8 +70,14 @@ export function noteSpaceIds(ids: Iterable<string>): void {
   }
 }
 
+/** Every space, private ones too: what must reach every tab goes through this. */
 export function allSpaces(): readonly TabManager[] {
   return spaces;
+}
+
+/** The spaces of the row and of ⌃1 – ⌃9, in order: all but private windows' spaces. */
+function listedSpaces(): TabManager[] {
+  return spaces.filter((s) => !s.space.private);
 }
 
 export function addSpace(space: TabManager): void {
@@ -93,7 +104,8 @@ export function spaceById(id: string): TabManager | undefined {
 
 /** ⌃1 – ⌃8: the nth space; ⌃9: the last, as ⌘9 is the last tab. */
 export function spaceByNumber(n: number): TabManager | undefined {
-  return n === 9 ? spaces[spaces.length - 1] : spaces[n - 1];
+  const listed = listedSpaces();
+  return n === 9 ? listed[listed.length - 1] : listed[n - 1];
 }
 
 export function spaceState(space: TabManager): SpaceState {
@@ -155,6 +167,8 @@ export interface SpaceRowInfo {
   number?: number;
   /** Its colour (SpaceInfo.color): its icon is tinted with it. */
   color?: string;
+  /** A private window's space: the only one its window's row shows, which cannot be edited, left or added to. */
+  private?: boolean;
   tabCount: number;
   /** Its active tab: an unnamed space shows that tab's icon, and its title in the tooltip. */
   activeTitle?: string;
@@ -162,9 +176,11 @@ export interface SpaceRowInfo {
   activeFavicon?: string;
 }
 
-/** The row for the switcher of `win`. */
+/** The row for the switcher of `win`. A private window's row has its own space alone. */
 export function spaceRows(win: BrowserWindow | null): SpaceRowInfo[] {
-  return spaces.map((s, i) => {
+  const own = win ? spaces.find((s) => s.space.private && s.window() === win) : undefined;
+  const listed = own ? [own] : listedSpaces();
+  return listed.map((s, i) => {
     const shownIn = s.window();
     const { tabCount, title, url, favicon } = s.summary();
     return {
@@ -174,7 +190,8 @@ export function spaceRows(win: BrowserWindow | null): SpaceRowInfo[] {
       color: s.space.color,
       current: !!win && shownIn === win,
       elsewhere: !!shownIn && shownIn !== win,
-      number: i < 8 ? i + 1 : i === spaces.length - 1 ? 9 : undefined,
+      number: own ? undefined : i < 8 ? i + 1 : i === listed.length - 1 ? 9 : undefined,
+      private: s.space.private,
       tabCount,
       activeTitle: title,
       activeUrl: url,
@@ -195,9 +212,13 @@ export interface SpaceTabInfo {
   spaceIcon?: string;
 }
 
-/** The tabs of every space but the one `win` shows, space by space in the row's order. */
+/**
+ * The tabs of every space but the one `win` shows, space by space in the row's order. Private
+ * windows' tabs are left out, and a private window gets none: they do not reach each other.
+ */
 export function otherSpacesTabs(win: BrowserWindow | null): SpaceTabInfo[] {
-  return spaces.flatMap((s) => {
+  if (win && spaces.some((s) => s.space.private && s.window() === win)) return [];
+  return listedSpaces().flatMap((s) => {
     if (win && s.window() === win) return [];
     const { id: spaceId, name: spaceName, icon: spaceIcon } = s.space;
     return s.tabList().map((t) => ({ ...t, spaceId, spaceName, spaceIcon }));

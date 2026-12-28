@@ -500,7 +500,7 @@ still there; perhaps Electron keeps dynamic scripts across restarts where Chrome
 - In dev mode internal pages are `http://localhost:5173`, so `<all_urls>` content scripts also run
   in our Home/Settings tabs. In production they are `file://`, which extensions cannot reach without
   `allowFileAccess`.
-- No incognito: Electron loads extensions only into persistent sessions.
+- No extensions in private windows: Electron loads extensions only into persistent sessions (see [private-windows.md](architecture/private-windows.md)).
 - Unpacked or local extensions are not exposed in the UI (`allowUnpackedExtensions: false`).
 
 ---

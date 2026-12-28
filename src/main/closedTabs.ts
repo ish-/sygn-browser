@@ -49,6 +49,12 @@ export interface ClosedSpace<S extends TabManagerState = TabManagerState> {
 export type ClosedEntry = ClosedTab | ClosedWindow | ClosedSpace;
 
 let stack: ClosedEntry[] | null = null;
+/**
+ * The tabs closed in private windows (privateBrowsing.ts), which ⌘⇧T reopens there: in memory only,
+ * never in the file, emptied when the last private window closes. A private window closing
+ * records nothing: its tabs' session is gone with it once it was the last.
+ */
+let privateStack: ClosedTab[] = [];
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let reopenWindow: ((entry: ClosedWindow) => void) | null = null;
 let reopenSpace: ((entry: ClosedSpace, win: BrowserWindow | null) => void) | null = null;
@@ -112,7 +118,13 @@ export function onReopenSpace(open: (entry: ClosedSpace, win: BrowserWindow | nu
   reopenSpace = open;
 }
 
-export function pushClosed(entry: ClosedEntry): void {
+export function pushClosed(entry: ClosedEntry, isPrivate = false): void {
+  if (isPrivate) {
+    if (entry.kind !== 'tab') return;
+    privateStack.push(entry);
+    if (privateStack.length > MAX_ENTRIES) privateStack.shift();
+    return;
+  }
   const list = load();
   list.push(entry);
   let tabs = list.reduce((n, e) => n + tabCount(e), 0);
@@ -120,8 +132,9 @@ export function pushClosed(entry: ClosedEntry): void {
   saveSoon();
 }
 
-/** The newest entry, taken off the stack. */
-export function popClosed(): ClosedEntry | undefined {
+/** The newest entry, taken off the stack; with `isPrivate`, off the private windows' own. */
+export function popClosed(isPrivate = false): ClosedEntry | undefined {
+  if (isPrivate) return privateStack.pop();
   const entry = load().pop();
   if (entry) saveSoon();
   return entry;
@@ -142,6 +155,11 @@ export function reopenClosedSpace(entry: ClosedSpace, win: BrowserWindow | null)
 /** Writes a pending change now: at quit. */
 export function flushClosedTabs(): void {
   if (saveTimer) save();
+}
+
+/** The last private window closed (privateBrowsing.ts). */
+export function clearPrivateClosedTabs(): void {
+  privateStack = [];
 }
 
 /** "Clear all browsing data" and clearDataOnExit: addresses and form contents. */

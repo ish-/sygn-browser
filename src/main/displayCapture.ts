@@ -1,5 +1,6 @@
 import { desktopCapturer, dialog, session, webContents, type BrowserWindow, type WebContents } from 'electron';
 import { noteMediaCapture } from './tabLifecycle';
+import { onPrivateSession } from './privateBrowsing';
 
 /*
  * Screen sharing: `navigator.mediaDevices.getDisplayMedia()`.
@@ -92,9 +93,14 @@ async function chooseScreen(
   return { video: screen, ...(offerSound && checkboxChecked ? { audio: 'loopback' as const } : {}) };
 }
 
-/** Install the handler on the default session. Call before any tab is created. */
+/** Install the handler on the default session, and on each private window's (privateBrowsing.ts). Call before any tab is created. */
 export function setupDisplayCapture(host: DisplayCaptureHost) {
-  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+  handleDisplayCapture(session.defaultSession, host);
+  onPrivateSession((ses) => handleDisplayCapture(ses, host));
+}
+
+function handleDisplayCapture(ses: Electron.Session, host: DisplayCaptureHost) {
+  ses.setDisplayMediaRequestHandler((request, callback) => {
     const { frame } = request;
     const wc = frame && !frame.isDestroyed() ? webContents.fromFrame(frame) : undefined;
     // `callback(null)` rejects the page's promise (AbortError).

@@ -22,6 +22,7 @@ import { watchTabForLifecycle, pageOnScreen, LifecycleCandidate } from './tabLif
 import { archiveTab as storeArchivedTab, ArchivedTab } from './tabArchive';
 import { newTabId, noteTabIds } from './tabIds';
 import { pushClosed, popClosed, reopenClosedWindow, reopenClosedSpace } from './closedTabs';
+import { privateSession } from './privateBrowsing';
 import { keepPageFocused } from './tabKeepAwake';
 import { prepareToast, showToast, toastContents } from './toast';
 import { watchLinkHint, refreshLinkHint, linkHintContents } from './linkHint';
@@ -254,6 +255,16 @@ export class TabManager {
   /** The space this tab set is (spaces.ts): its id, and the name and icon the user gave it. */
   public readonly space: SpaceInfo;
 
+  /** A private window's space: its web pages run in the private session, and it leaves no trace on disk (privateBrowsing.ts). */
+  public get isPrivate(): boolean {
+    return this.space.private === true;
+  }
+
+  /** A page visited goes into the history, unless the tab is in a private window. */
+  private recordVisit(url: string, title: string) {
+    if (!this.isPrivate) this.historyManager.addVisit(url, title);
+  }
+
   /** A tab set no window shows yet: attachTo shows it. */
   constructor(space: SpaceInfo, onStateChange: () => void, historyManager: HistoryManager, getSettings: () => Record<string, any>, initialState?: TabManagerState) {
     this.space = space;
@@ -339,13 +350,15 @@ export class TabManager {
       if (!view || !wc || wc.isDestroyed()) continue;
       if (view !== front) content.addChildView(view, 0);
       // A page made while no window showed the tab set is not tracked yet (initTabView).
-      trackTab(wc, win);
-      moveTrackedTab(wc, win);
+      if (!this.isPrivate) {
+        trackTab(wc, win);
+        moveTrackedTab(wc, win);
+      }
     }
     if (front?.webContents && !front.webContents.isDestroyed()) {
       if (content.children.includes(uiView)) this.placeUnder(front, uiView);
       else content.addChildView(front);
-      markActiveTab(front.webContents);
+      if (!this.isPrivate) markActiveTab(front.webContents);
     }
     this.updateBounds();
     this.syncTabVisibility();
@@ -616,6 +629,7 @@ export class TabManager {
           pageColor: tab?.view && !this.isInternalUrl(tab.url) ? pageColor(tab.view, () => this.updateTitleBar()) : null,
           agent: wc && !wc.isDestroyed() ? agentTabState(wc) : undefined,
           spaceColor: this.space.color,
+          private: this.isPrivate || undefined,
       });
   }
 
@@ -730,6 +744,8 @@ export class TabManager {
       // Only when there is one: `webContents: undefined` throws.
       ...(adopted ? { webContents: adopted } : {}),
       webPreferences: {
+        // A private window's web pages run in its session in memory; a popup has its opener's already.
+        ...(this.isPrivate && !isInternal && !adopted ? { session: privateSession() } : {}),
         preload: path.join(__dirname, isInternal ? '../preload/preload-ui.js' : '../preload/preload-tab.js'),
         nodeIntegration: false,
         contextIsolation: true,
@@ -812,7 +828,7 @@ export class TabManager {
           owner().broadcastTabsUpdate();
           owner().onStateChange();
           // An error page's title (the host) is no visit.
-          if (!showsLoadError(view.webContents)) owner().historyManager.addVisit(t.url, title);
+          if (!showsLoadError(view.webContents)) owner().recordVisit(t.url, title);
         }
       });
 
@@ -850,7 +866,7 @@ export class TabManager {
           if (id === owner().activeTabId) owner().recordLocation();
           owner().broadcastTabsUpdate();
           owner().onStateChange();
-          owner().historyManager.addVisit(url, t.title);
+          owner().recordVisit(url, t.title);
         }
       });
 
@@ -863,7 +879,7 @@ export class TabManager {
           if (isMainFrame && id === owner().activeTabId) owner().recordLocation();
           owner().broadcastTabsUpdate();
           owner().onStateChange();
-          owner().historyManager.addVisit(url, t.title);
+          owner().recordVisit(url, t.title);
         }
       });
 
@@ -977,7 +993,8 @@ export class TabManager {
     this.updateBounds();
     // Hidden unless it is the tab in front: a background tab's page loads, but draws nothing.
     this.syncTabVisibility();
-    trackTab(view.webContents, this.mainWindow);
+    // Extensions do not run in private windows (privateBrowsing.ts), their browser:// pages included.
+    if (!this.isPrivate) trackTab(view.webContents, this.mainWindow);
   }
 
   /**
@@ -1558,7 +1575,7 @@ export class TabManager {
     // Ensure bounds are correct after re-adding
     targetTab.view!.setBounds(this.tabBounds());
     
-    markActiveTab(targetTab.view!.webContents);
+    if (!this.isPrivate) markActiveTab(targetTab.view!.webContents);
     // Media its page held back in the background starts now (src/preload/backgroundMedia.ts).
     targetTab.view!.webContents.send('tab:shown');
 
@@ -1881,7 +1898,7 @@ export class TabManager {
       spaceId: this.space.id,
       openIndex: this.openOrder.indexOf(id),
       pinnedId: id,
-    });
+    }, this.isPrivate);
 
     const view = tab.view;
     // First, so initTabView's 'destroyed' handler leaves the tab alone.
@@ -1931,11 +1948,13 @@ export class TabManager {
    * front. This window shows the tab before it in MRU order, or closes if none is left.
    * `stay` (a tab row dropped on a space in the switcher, main.ts): an open switcher stays open,
    * this window opens browser://home rather than closing, and the target's window, if one shows
-   * it, is not focused. False if there is nothing to move.
+   * it, is not focused. False if there is nothing to move, and between a private window and
+   * another: the page's session is the private one or the default one (privateBrowsing.ts).
    */
   public moveTabTo(target: TabManager, id: string | null = this.activeTabId, stay = false): boolean {
     const tab = id ? this.tabs.get(id) : undefined;
     if (!id || !tab || target === this || target.mainWindow?.isDestroyed()) return false;
+    if (target.isPrivate !== this.isPrivate) return false;
     const wasActive = id === this.activeTabId;
     const keepUi = stay && this.currentMode === 'tab-switcher';
     // Find, Go to Heading and the sign-in prompt hold the active tab's page.
@@ -2029,7 +2048,7 @@ export class TabManager {
       ...this.sessionHistory(tab),
       spaceId: this.space.id,
       openIndex: this.openOrder.indexOf(id),
-    });
+    }, this.isPrivate);
 
     this.tabs.delete(id);
     // Tabs it opened now count as opened by its opener, as in Chrome.
@@ -2091,7 +2110,8 @@ export class TabManager {
    * open in this window. A closed window opens again as a window (main.ts). False with nothing closed.
    */
   public reopenClosedTab(): boolean {
-    const closed = popClosed();
+    // A private window's own closed tabs (closedTabs.ts keeps them in memory), never the others'.
+    const closed = popClosed(this.isPrivate);
     if (!closed) return false;
     if (closed.kind === 'window') {
       reopenClosedWindow(closed);
@@ -2156,6 +2176,8 @@ export class TabManager {
    */
   public archiveTab(id: string): boolean {
     const tab = this.tabs.get(id);
+    // The archive is a file (tabArchive.ts): a private window's tabs only sleep.
+    if (this.isPrivate) return false;
     if (!tab || tab.pinned || tab.keepAwake || id === this.activeTabId || id === this.frontTabId() || id === this.pendingShow?.tabId) return false;
     if (tab.view?.getVisible()) return false;
     storeArchivedTab({
