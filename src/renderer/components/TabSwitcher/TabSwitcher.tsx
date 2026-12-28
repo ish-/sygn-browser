@@ -189,8 +189,8 @@ export function TabSwitcher(props: TabSwitcherProps) {
       setSelectedIndex(props.tabs.length > 1 ? 1 : 0);
     } else {
       setSelectedIndex(query ? 0 : Math.max(0, props.tabs.findIndex((t) => t.active)));
-      requestAnimationFrame(() => scrollToSelected('center'));
     }
+    requestAnimationFrame(() => scrollToSelected(intent === 'navigate' ? 'nearest' : 'center'));
     // The modifier of the hotkey that opened the box is still down: no key event says so.
     holdMod(false);
     const mods = numberKeys().mods;
@@ -206,7 +206,7 @@ export function TabSwitcher(props: TabSwitcherProps) {
   /** Used by the `?` list to switch to another list. */
   const setQuery = (query: string) => {
     setSearchQuery(query);
-    setSelectedIndex(0);
+    select(0);
     inputRef?.focus();
   };
 
@@ -267,8 +267,12 @@ export function TabSwitcher(props: TabSwitcherProps) {
     return { pinned: rows.filter((r) => r.pinned), others: rows.filter((r) => !r.pinned) };
   });
 
+  /** Alt+↑/↓ sent a move: the next list from main has the row in its new place. */
+  let followMove = false;
+
   // The list changed while open (a tab closed from here, a title or audio update, a move):
-  // keep the same tab selected, or, if it is gone, the row that took its place.
+  // keep the same tab selected, or, if it is gone, the row that took its place. The list stays
+  // where it is scrolled to, unless Alt+↑/↓ moved the row.
   // Not `{ defer: true }`: Solid's `on` then skips the first run without keeping its input, and
   // the first change after opening came with no `prevTabs`, so Alt+↑ left the selection behind.
   createEffect(on(() => props.tabs, (tabs, prevTabs) => {
@@ -279,6 +283,8 @@ export function TabSwitcher(props: TabSwitcherProps) {
     const list = rowsFor(tabs);
     const kept = list.findIndex(t => t.id === selected);
     setSelectedIndex(kept !== -1 ? kept : Math.max(0, Math.min(index, list.length - 1)));
+    if (followMove) scrollToSelected('nearest');
+    followMove = false;
   }));
 
   /** Close an open tab (a pinned one stays, unloaded), one of another space, or take an archived one out of the archive. */
@@ -388,13 +394,17 @@ export function TabSwitcher(props: TabSwitcherProps) {
     const inPinned = pinned.includes(id);
     const list = inPinned ? pinned : others;
     const i = list.indexOf(id);
+    const move = (beforeId: string | null, toPinned: boolean) => {
+      followMove = true;
+      window.browserAPI?.moveTab(id, beforeId, toPinned);
+    };
     if (dir === -1) {
-      if (i > 0) window.browserAPI.moveTab(id, list[i - 1], inPinned);
-      else if (!inPinned && pinned.length > 0) window.browserAPI.moveTab(id, null, true);
+      if (i > 0) move(list[i - 1], inPinned);
+      else if (!inPinned && pinned.length > 0) move(null, true);
     } else if (i < list.length - 1) {
-      window.browserAPI.moveTab(id, list[i + 2] ?? null, inPinned);
+      move(list[i + 2] ?? null, inPinned);
     } else if (inPinned) {
-      window.browserAPI.moveTab(id, others[0] ?? null, false);
+      move(others[0] ?? null, false);
     }
   };
 
@@ -408,10 +418,10 @@ export function TabSwitcher(props: TabSwitcherProps) {
         moveSelected(e.key === 'ArrowUp' ? -1 : 1);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSelectedIndex((prev) => Math.min(prev + 1, filteredTabs().length - 1));
+        select(Math.min(selectedIndex() + 1, filteredTabs().length - 1));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setSelectedIndex((prev) => Math.max(prev - 1, 0));
+        select(Math.max(selectedIndex() - 1, 0));
       } else if (['/', '?', '`', '§'].includes(e.key)) {
         // Persist switcher and focus search on /, ?, `, or §
         if (currentIntent() === 'navigate') {
@@ -430,21 +440,13 @@ export function TabSwitcher(props: TabSwitcherProps) {
       }
     };
 
+    // Both wrap around
     const handleTabSwitchNext = () => {
-      setSelectedIndex((prev) => {
-        const next = Math.min(prev + 1, filteredTabs().length - 1);
-        if (prev === filteredTabs().length - 1) return 0; // Wrap around
-        return next;
-      });
+      const last = filteredTabs().length - 1;
+      select(selectedIndex() === last ? 0 : Math.min(selectedIndex() + 1, last));
     };
 
-    const handleTabSwitchPrev = () => {
-      setSelectedIndex((prev) => {
-        const next = Math.max(prev - 1, 0);
-        if (prev === 0) return filteredTabs().length - 1; // Wrap around
-        return next;
-      });
-    };
+    const handleTabSwitchPrev = () => select(selectedIndex() === 0 ? filteredTabs().length - 1 : selectedIndex() - 1);
 
     const handleTabSwitchSelect = () => activate(filteredTabs()[selectedIndex()]);
 
@@ -506,13 +508,22 @@ export function TabSwitcher(props: TabSwitcherProps) {
     });
   });
 
-  /** Scroll the list to the selected row: just into view as the keys move it, to the middle on opening. */
+  /**
+   * Scroll the list to the selected row: just into view as the keys move it, to the middle on opening.
+   * Called where a key moves the selection, never from an effect on it: a tab closed with its ×, or
+   * any other update of the list, must not scroll it away from the pointer.
+   */
   function scrollToSelected(block: ScrollLogicalPosition) {
     const id = selectedId();
     const row = id && listRef?.querySelector(`[data-tab-id="${CSS.escape(id)}"]`);
     if (row) row.scrollIntoView({ block });
   }
-  createEffect(on(selectedId, () => scrollToSelected('nearest')));
+
+  /** Select a row from the keyboard, and scroll the list to it. */
+  function select(index: number) {
+    setSelectedIndex(index);
+    scrollToSelected('nearest');
+  }
 
   /**
    * Dragging with no other pinned tab: the search box above the list is where the tab gets pinned
@@ -638,7 +649,7 @@ export function TabSwitcher(props: TabSwitcherProps) {
              // Typing a prefix in the Ctrl+Tab list turns it into the search box first.
              if (currentIntent() === 'navigate' && quickOpenPrefix(value)) setCurrentIntent('search');
              setSearchQuery(value);
-             setSelectedIndex(0); // Reset selection on search change
+             select(0); // Reset selection on search change
           }}
         />
         <Show when={pinTarget()}>
