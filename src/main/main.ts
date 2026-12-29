@@ -21,7 +21,7 @@ import {
   extensionOptionsUrl, showExtensionInFolder, isExtensionId, notifyExtensionsChanged,
 } from './installedExtensions';
 import {
-  setupExtensionUpdates, extensionUpdatesState, checkExtensionUpdates, installExtensionUpdate, setExtensionAutoUpdate,
+  setupExtensionUpdates, extensionUpdatesState, checkExtensionUpdates, installExtensionUpdate, setExtensionAutoUpdate, isAutoUpdateMode,
   extensionUpdateSettingsChanged, assertMayEnable, extensionSwitchedByUser, extensionNotice,
 } from './extensionUpdates';
 import { EMPTY_FIND_RESULT, FindOptions } from './findInPage';
@@ -1417,8 +1417,8 @@ ipcMain.handle('extensions:install-update', async (_event, id: unknown) => {
   return extensionUpdatesState();
 });
 
-ipcMain.handle('extensions:set-auto-update', (_event, id: unknown, on: unknown) => {
-  if (isExtensionId(id)) setExtensionAutoUpdate(id, on === true);
+ipcMain.handle('extensions:set-auto-update', (_event, id: unknown, mode: unknown) => {
+  if (isExtensionId(id) && isAutoUpdateMode(mode)) setExtensionAutoUpdate(id, mode);
   return extensionUpdatesState();
 });
 

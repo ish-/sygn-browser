@@ -9,7 +9,7 @@ import type { SiteDataInfo, SiteDataKind, SiteDetails } from '../main/siteData';
 import type { OutlineItem, OutlineResult } from '../main/pageOutline';
 import type { DownloadAction, DownloadEntry, DownloadsDelta } from '../main/downloads';
 import type { ExtensionDetails } from '../main/installedExtensions';
-import type { ExtensionUpdatesState } from '../main/extensionUpdates';
+import type { AutoUpdateMode, ExtensionUpdatesState } from '../main/extensionUpdates';
 import type { AuthPromptInfo } from '../main/httpAuth';
 import type { TaskEntry, TaskKind, TaskProcess } from '../main/tasks';
 import type { AgentConnectInfo } from '../main/mcpServer';
@@ -24,7 +24,7 @@ import type { TabAction } from '../main/commands';
 export type { FindOptions, FindResult, TabInfo, SitePermissionEntry, OutlineItem, OutlineResult };
 export type { Decision, PermissionDefault, SitePermissionRow, SiteDataInfo, SiteDataKind, SiteDetails };
 export type { DownloadAction, DownloadEntry, DownloadsDelta };
-export type { ExtensionDetails, ExtensionUpdatesState };
+export type { AutoUpdateMode, ExtensionDetails, ExtensionUpdatesState };
 export type { AuthPromptInfo };
 export type { TaskEntry, TaskKind, TaskProcess };
 export type { ArchivedTabInfo };
@@ -243,8 +243,8 @@ contextBridge.exposeInMainWorld('browserAPI', {
   extensionsUpdates: (): Promise<ExtensionUpdatesState> => ipcRenderer.invoke('extensions:updates'),
   extensionsCheckUpdates: (): Promise<ExtensionUpdatesState> => ipcRenderer.invoke('extensions:check-updates'),
   extensionsInstallUpdate: (id: string): Promise<ExtensionUpdatesState> => ipcRenderer.invoke('extensions:install-update', id),
-  extensionsSetAutoUpdate: (id: string, on: boolean): Promise<ExtensionUpdatesState> =>
-    ipcRenderer.invoke('extensions:set-auto-update', id, on),
+  extensionsSetAutoUpdate: (id: string, mode: AutoUpdateMode): Promise<ExtensionUpdatesState> =>
+    ipcRenderer.invoke('extensions:set-auto-update', id, mode),
   extensionsOpenOptions: (id: string) => ipcRenderer.send('extensions:open-options', id),
   extensionsShowInFolder: (id: string) => ipcRenderer.send('extensions:show-in-folder', id),
   onExtensionsChanged: (callback: () => void) => {
@@ -496,7 +496,7 @@ declare global {
       extensionsCheckUpdates: () => Promise<ExtensionUpdatesState>;
       /** Install the offered update now; rejects with the reason it could not. */
       extensionsInstallUpdate: (id: string) => Promise<ExtensionUpdatesState>;
-      extensionsSetAutoUpdate: (id: string, on: boolean) => Promise<ExtensionUpdatesState>;
+      extensionsSetAutoUpdate: (id: string, mode: AutoUpdateMode) => Promise<ExtensionUpdatesState>;
       /** Open the extension's options page in a new tab (only while it is on). */
       extensionsOpenOptions: (id: string) => void;
       extensionsShowInFolder: (id: string) => void;

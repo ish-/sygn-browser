@@ -23,11 +23,12 @@ import { originalManifest } from './extensionSiteAccess';
  *   `userData/Extension Updates/`, checked (size and SHA-256 from the server's answer, CRX3
  *   signatures of the developer and of the Web Store, crx.ts), and compared with the installed
  *   manifest for the permissions and sites it adds.
- * - The user installs it from the page. Or, with the extension's Auto-update option on, it
- *   installs itself once the same version has been offered for `extensionsMinimumReleaseAge`
- *   days (a setting, as pnpm's minimumReleaseAge): a newer version in between restarts the
- *   count, and a version the store stopped offering is dropped. An update that adds permissions
- *   or sites, or an extension Google flags, is never installed by itself.
+ * - The user installs it from the page. Or the extension's Auto-update choice installs it:
+ *   `wait` once the same version has been offered for `extensionsMinimumReleaseAge` days (a
+ *   setting, as pnpm's minimumReleaseAge): a newer version in between restarts the count, and a
+ *   version the store stopped offering is dropped; `now` as soon as it is offered and verified.
+ *   An update that adds permissions or sites, or an extension Google flags, is never installed by
+ *   itself.
  * - Google's verdicts in the same answer are acted on as Chrome does
  *   (chrome/browser/extensions/omaha_attributes_handler.cc, extension_registrar.cc):
  *   `_malware` turns the extension off, and it cannot be turned on while the verdict stands;
@@ -52,6 +53,14 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_CRX_BYTES = 256 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
+
+/**
+ * An extension's Auto-update choice on browser://extensions: none (updates are only offered),
+ * after the `extensionsMinimumReleaseAge` wait, or as soon as a check finds one.
+ */
+export type AutoUpdateMode = 'off' | 'wait' | 'now';
+
+export const isAutoUpdateMode = (value: unknown): value is AutoUpdateMode => value === 'off' || value === 'wait' || value === 'now';
 
 /** Google's verdicts about an installed extension, from the last check. */
 export interface ExtensionFlags {
@@ -93,8 +102,10 @@ interface Offer {
 interface State {
   lastCheck: number;
   lastError?: string;
-  /** Extensions whose Auto-update option is on. */
+  /** Extensions that update by themselves after the wait (`wait`). */
   autoUpdate: string[];
+  /** Extensions that update by themselves at once (`now`). Not in `autoUpdate`. */
+  autoUpdateNow: string[];
   offers: Record<string, Offer>;
   flags: Record<string, ExtensionFlags>;
   verdicts: Record<string, VerdictState>;
@@ -122,7 +133,7 @@ export interface ExtensionUpdatesState {
   extensions: Record<
     string,
     {
-      autoUpdate: boolean;
+      autoUpdate: AutoUpdateMode;
       update?: ExtensionUpdateInfo;
       flags: ExtensionFlags;
       /** Off because of these verdicts of Google's; on again when Google drops them. */
@@ -151,10 +162,12 @@ export interface ExtensionUpdatesOptions {
 const stateFile = () => path.join(app.getPath('userData'), 'extension-updates.json');
 const updatesDir = () => path.join(app.getPath('userData'), 'Extension Updates');
 
-let state: State = { lastCheck: 0, autoUpdate: [], offers: {}, flags: {}, verdicts: {} };
+let state: State = { lastCheck: 0, autoUpdate: [], autoUpdateNow: [], offers: {}, flags: {}, verdicts: {} };
 let options: ExtensionUpdatesOptions | null = null;
 let checking: Promise<void> | null = null;
 const installing = new Set<string>();
+
+const ids = (list: unknown): string[] => (Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []);
 
 function loadState() {
   try {
@@ -162,7 +175,8 @@ function loadState() {
     state = {
       lastCheck: Number(saved.lastCheck) || 0,
       lastError: typeof saved.lastError === 'string' ? saved.lastError : undefined,
-      autoUpdate: Array.isArray(saved.autoUpdate) ? saved.autoUpdate.filter((id: unknown) => typeof id === 'string') : [],
+      autoUpdate: ids(saved.autoUpdate),
+      autoUpdateNow: ids(saved.autoUpdateNow).filter((id) => !ids(saved.autoUpdate).includes(id)),
       offers: saved.offers && typeof saved.offers === 'object' ? saved.offers : {},
       flags: saved.flags && typeof saved.flags === 'object' ? saved.flags : {},
       verdicts: saved.verdicts && typeof saved.verdicts === 'object' ? saved.verdicts : {},
@@ -190,24 +204,29 @@ const minimumAgeDays = () => {
   return Number.isFinite(days) && days >= 0 ? days : 10;
 };
 
+function autoUpdateMode(id: string): AutoUpdateMode {
+  return state.autoUpdateNow.includes(id) ? 'now' : state.autoUpdate.includes(id) ? 'wait' : 'off';
+}
+
 export function extensionUpdatesState(): ExtensionUpdatesState {
   const days = minimumAgeDays();
   const extensions: ExtensionUpdatesState['extensions'] = {};
-  const entry = (id: string) => (extensions[id] ??= { autoUpdate: state.autoUpdate.includes(id), flags: state.flags[id] ?? {} });
-  for (const id of state.autoUpdate) entry(id);
+  const entry = (id: string) => (extensions[id] ??= { autoUpdate: autoUpdateMode(id), flags: state.flags[id] ?? {} });
+  for (const id of [...state.autoUpdate, ...state.autoUpdateNow]) entry(id);
   for (const id of Object.keys(state.flags)) entry(id);
   for (const [id, verdict] of Object.entries(state.verdicts)) {
     if (verdict.turnedOff?.length) entry(id).turnedOffBy = verdict.turnedOff;
   }
   for (const [id, offer] of Object.entries(state.offers)) {
-    const auto = state.autoUpdate.includes(id) && !offer.added?.length && !offer.error && !isFlagged(id);
+    const mode = autoUpdateMode(id);
+    const auto = mode !== 'off' && !offer.added?.length && !offer.error && !isFlagged(id);
     entry(id).update = {
       version: offer.version,
       since: offer.firstSeen,
       added: offer.added ?? [],
       ready: Boolean(offer.file) && !offer.error,
       error: offer.error,
-      autoAt: auto ? offer.firstSeen + days * DAY_MS : undefined,
+      autoAt: auto ? (mode === 'now' ? offer.firstSeen : offer.firstSeen + days * DAY_MS) : undefined,
     };
   }
   return { checking: checking !== null, lastCheck: state.lastCheck, lastError: state.lastError, minimumReleaseAgeDays: days, extensions };
@@ -509,12 +528,12 @@ async function runCheck(): Promise<void> {
   }
   await cleanUpdatesDir();
 
-  // Auto-update: the same version offered for the whole wait, offered again just now, nothing added
+  // Auto-update: offered again just now, nothing added; `wait`: the same version for the whole wait
   const waitMs = minimumAgeDays() * DAY_MS;
-  for (const id of state.autoUpdate) {
+  for (const id of [...state.autoUpdate, ...state.autoUpdateNow]) {
     const offer = state.offers[id];
-    if (!offer?.file || offer.error || offer.added?.length || isFlagged(id)) continue;
-    if (offer.lastSeen !== now || now - offer.firstSeen < waitMs) continue;
+    if (!mayInstallByItself(id) || offer.lastSeen !== now) continue;
+    if (autoUpdateMode(id) === 'wait' && now - offer.firstSeen < waitMs) continue;
     try {
       await installExtensionUpdate(id);
       console.log(`[Extensions] Auto-updated ${id} to ${offer.version}`);
@@ -522,6 +541,12 @@ async function runCheck(): Promise<void> {
       console.warn(`[Extensions] Auto-update of ${id} failed:`, err);
     }
   }
+}
+
+/** Ready, verified, adding nothing, and of an extension Google does not flag. */
+function mayInstallByItself(id: string): boolean {
+  const offer = state.offers[id];
+  return Boolean(offer?.file) && !offer.error && !offer.added?.length && !isFlagged(id);
 }
 
 /* ────── Installing ────── */
@@ -575,10 +600,20 @@ export async function installExtensionUpdate(id: string): Promise<void> {
   }
 }
 
-export function setExtensionAutoUpdate(id: string, on: boolean) {
+/** The extension's Auto-update choice. `now` installs an update that is offered and ready at once. */
+export function setExtensionAutoUpdate(id: string, mode: AutoUpdateMode) {
   state.autoUpdate = state.autoUpdate.filter((other) => other !== id);
-  if (on) state.autoUpdate.push(id);
+  state.autoUpdateNow = state.autoUpdateNow.filter((other) => other !== id);
+  if (mode === 'wait') state.autoUpdate.push(id);
+  if (mode === 'now') state.autoUpdateNow.push(id);
   changed();
+  if (mode === 'now' && mayInstallByItself(id)) {
+    const version = state.offers[id].version;
+    installExtensionUpdate(id).then(
+      () => console.log(`[Extensions] Auto-updated ${id} to ${version}`),
+      (err) => console.warn(`[Extensions] Auto-update of ${id} failed:`, err),
+    );
+  }
 }
 
 /* ────── Schedule ────── */

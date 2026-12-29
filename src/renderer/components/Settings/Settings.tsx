@@ -894,7 +894,7 @@ export function Settings() {
 
       <Row
         label="Extension updates wait"
-        desc="Updates are only offered on browser://extensions. An extension with Auto-update on installs a new version once the Web Store has offered it this long with no newer one, unless it asks for more permissions"
+        desc="Updates are only offered on browser://extensions. An extension set to Auto-update after this wait installs a new version once the Web Store has offered it this long with no newer one, unless it asks for more permissions"
       >
         <div class="flex items-center">
           <input

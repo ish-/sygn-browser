@@ -1,15 +1,15 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { Check, ChevronDown, Copy, Puzzle, RefreshCw, Search, Store, X } from 'lucide-solid';
-import type { ExtensionDetails, ExtensionUpdatesState } from '../../../preload/preload-ui';
+import type { AutoUpdateMode, ExtensionDetails, ExtensionUpdatesState } from '../../../preload/preload-ui';
 import { SiteAccess, siteAccessSummary } from '@/renderer/components/SiteAccess/SiteAccess';
 import './ExtensionsPage.css';
 
 /*
  * browser://extensions: every installed extension, on or off, with its details,
  * options page, removal and its offered update. Main side: src/main/installedExtensions.ts,
- * updates src/main/extensionUpdates.ts (offered here, installed by themselves only with
- * Auto-update on and after the wait set in browser://settings).
+ * updates src/main/extensionUpdates.ts (offered here, installed by themselves only by an
+ * extension's Auto-update choice: after the wait set in browser://settings, or at once).
  * The Cmd+Shift+E overlay (../Extensions) runs their actions; this page manages them.
  */
 
@@ -270,15 +270,15 @@ function ExtensionCard(props: {
     }
   }
 
-  const setAutoUpdate = async (on: boolean) => {
+  const autoUpdate = (): AutoUpdateMode => props.updates?.autoUpdate ?? 'off';
+
+  const setAutoUpdate = async (mode: AutoUpdateMode) => {
     try {
-      props.onUpdates(await window.browserAPI.extensionsSetAutoUpdate(e().id, on));
+      props.onUpdates(await window.browserAPI.extensionsSetAutoUpdate(e().id, mode));
     } catch (err) {
       setError(errorText(err));
     }
   };
-
-  const autoLabel = () => (props.waitDays > 0 ? `Auto-update after ${plural(props.waitDays, 'day')}` : 'Auto-update');
 
   // First click arms the button, a second one within 4 s removes.
   const remove = () => {
@@ -345,7 +345,7 @@ function ExtensionCard(props: {
                 <Show when={u().added.length > 0}>
                   <div class="ExtensionsPage__update-added">
                     Asks for more: {u().added.join(', ')}
-                    {props.updates?.autoUpdate ? '. Auto-update leaves this one to you' : ''}
+                    {autoUpdate() !== 'off' ? '. Auto-update leaves this one to you' : ''}
                   </div>
                 </Show>
                 <Show when={u().error}>
@@ -429,17 +429,21 @@ function ExtensionCard(props: {
               In title bar
             </label>
           </Show>
-          <label
-            class="ExtensionsPage__auto"
-            title={`Install a new version by itself once the Web Store has offered it for ${plural(props.waitDays, 'day')} with no newer one (set in Settings → Privacy & Security), unless it asks for more permissions or sites. Off: updates are only offered here.`}
+          <select
+            class="ExtensionsPage__select"
+            aria-label={`Updates of ${e().name}`}
+            title={
+              'No auto-update: new versions are only offered here. ' +
+              `After ${plural(props.waitDays, 'day')}: once the Web Store has offered the same version that long with no newer one (the wait is set in Settings → Privacy & Security). ` +
+              'Auto-update: as soon as a check finds one. Either way an update that asks for more permissions or sites, or an extension Google flags, waits for you.'
+            }
+            value={autoUpdate()}
+            onChange={(ev) => void setAutoUpdate(ev.currentTarget.value as AutoUpdateMode)}
           >
-            <input
-              type="checkbox"
-              checked={props.updates?.autoUpdate ?? false}
-              onChange={(ev) => void setAutoUpdate(ev.currentTarget.checked)}
-            />
-            {autoLabel()}
-          </label>
+            <option value="off">No auto-update</option>
+            <option value="wait">Auto-update after {plural(props.waitDays, 'day')}</option>
+            <option value="now">Auto-update</option>
+          </select>
         </div>
       </div>
 

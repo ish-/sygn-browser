@@ -180,10 +180,16 @@ the update asks for do.
   unloaded, the new one loaded with its MV3 worker started (`loadAndStart`), the old folder deleted.
   If the new one fails to load, the old one is loaded again. `withExtensionLock` keeps the on/off
   switch away meanwhile. `extensionInstallEvents.ts` then sends `runtime.onInstalled` `update`.
-- **Auto-update**, per extension, off by default: at a check, an offer installs itself when the
-  store still offers that same version and first offered it at least `extensionsMinimumReleaseAge`
-  days ago (browser://settings → Privacy & Security, default 10, 0–365), unless it adds anything or
-  Google flags the extension. An extension that ships every day therefore never updates by itself.
+- **Auto-update**, a choice per extension (`AutoUpdateMode`), **No auto-update** by default:
+  - **Auto-update after N days** (`wait`): at a check, an offer installs itself when the store still
+    offers that same version and first offered it at least `extensionsMinimumReleaseAge` days ago
+    (browser://settings → Privacy & Security, default 10, 0–365). An extension that ships every day
+    therefore never updates by itself.
+  - **Auto-update** (`now`): at the check that offers it, once downloaded and verified; choosing it
+    installs an offer that is ready at once.
+  - Neither installs an update that adds anything, or one of an extension Google flags: those wait
+    for **Update to X**. Saved as `autoUpdate` (wait) and `autoUpdateNow` in
+    `extension-updates.json`; a file from before has only `autoUpdate`, read as `wait`.
 - **Google's verdicts** (`applyVerdicts`). The same answer carries Omaha attributes, acted on as
   Chrome does (`chrome/browser/extensions/omaha_attributes_handler.cc`, `ExtensionRegistrar`'s
   `OnBlocklistStateAdded` / `OnGreylistStateAdded` / `…Removed`):
@@ -283,7 +289,7 @@ permissions, homepage, Web Store link, folder with **Show in Finder**), **Option
 update shows under the description ("Version X available since …", what it adds, "Installs by
 itself on …" with Auto-update on) with **Update to X** in the actions; Google's verdicts show in red,
 with what was done about them. Extensions with an update or a verdict come first, the rest by name.
-Each card has an **Auto-update after N days** checkbox. The header has a search box, **Check for
+Each card has an Auto-update menu: **No auto-update** / **Auto-update after N days** / **Auto-update**. The header has a search box, **Check for
 updates** (extensions that are on; installs nothing but what Auto-update allows) and a link to the
 Web Store. The list follows installs, removals and updates live.
 
