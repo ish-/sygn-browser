@@ -3,6 +3,7 @@ import { createStore, reconcile } from 'solid-js/store';
 import { Check, ChevronDown, Copy, Puzzle, RefreshCw, Search, Store, X } from 'lucide-solid';
 import type { AutoUpdateMode, ExtensionDetails, ExtensionUpdatesState } from '../../../preload/preload-ui';
 import { SiteAccess, siteAccessSummary } from '@/renderer/components/SiteAccess/SiteAccess';
+import { ExtensionShortcuts } from './ExtensionShortcuts';
 import './ExtensionsPage.css';
 
 /*
@@ -491,28 +492,7 @@ function ExtensionCard(props: {
           <Show when={e().shortcuts.length > 0}>
             <dt>Shortcuts</dt>
             <dd class="--stack">
-              <For each={e().shortcuts}>
-                {(s) => (
-                  <div class="ExtensionsPage__shortcut">
-                    <Show
-                      when={s.shortcut}
-                      fallback={
-                        <Show when={s.takenBy} fallback={<span class="ExtensionsPage__kbd --none">—</span>}>
-                          <span class="ExtensionsPage__kbd --taken" title={`Already used by ${s.takenBy}`}>
-                            {s.suggested}
-                          </span>
-                        </Show>
-                      }
-                    >
-                      <span class="ExtensionsPage__kbd">{s.shortcut}</span>
-                    </Show>
-                    <span>{s.description}</span>
-                    <Show when={s.takenBy}>
-                      <span class="ExtensionsPage__none">taken by {s.takenBy}</span>
-                    </Show>
-                  </div>
-                )}
-              </For>
+              <ExtensionShortcuts ext={e()} />
             </dd>
           </Show>
 

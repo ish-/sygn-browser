@@ -9,6 +9,7 @@ import type { SiteDataInfo, SiteDataKind, SiteDetails } from '../main/siteData';
 import type { OutlineItem, OutlineResult } from '../main/pageOutline';
 import type { DownloadAction, DownloadEntry, DownloadsDelta } from '../main/downloads';
 import type { ExtensionDetails } from '../main/installedExtensions';
+import type { ExtensionShortcutResult } from '../main/extensionCommands';
 import type { AutoUpdateMode, ExtensionUpdatesState } from '../main/extensionUpdates';
 import type { AuthPromptInfo } from '../main/httpAuth';
 import type { TaskEntry, TaskKind, TaskProcess } from '../main/tasks';
@@ -24,7 +25,7 @@ import type { TabAction } from '../main/commands';
 export type { FindOptions, FindResult, TabInfo, SitePermissionEntry, OutlineItem, OutlineResult };
 export type { Decision, PermissionDefault, SitePermissionRow, SiteDataInfo, SiteDataKind, SiteDetails };
 export type { DownloadAction, DownloadEntry, DownloadsDelta };
-export type { AutoUpdateMode, ExtensionDetails, ExtensionUpdatesState };
+export type { AutoUpdateMode, ExtensionDetails, ExtensionShortcutResult, ExtensionUpdatesState };
 export type { AuthPromptInfo };
 export type { TaskEntry, TaskKind, TaskProcess };
 export type { ArchivedTabInfo };
@@ -239,6 +240,10 @@ contextBridge.exposeInMainWorld('browserAPI', {
   extensionsRemoveSite: (id: string, rule: string, untilQuit: boolean): Promise<ExtensionDetails[]> =>
     ipcRenderer.invoke('extensions:remove-site', id, rule, untilQuit),
   extensionsSetHidden: (id: string, hidden: boolean): Promise<ExtensionDetails[]> => ipcRenderer.invoke('extensions:set-hidden', id, hidden),
+  /** Keys recorded with keyBindingRecord, or null for none. */
+  extensionsSetShortcut: (id: string, name: string, accelerator: string | null): Promise<ExtensionShortcutResult> =>
+    ipcRenderer.invoke('extensions:set-shortcut', id, name, accelerator),
+  extensionsResetShortcut: (id: string, name: string): Promise<void> => ipcRenderer.invoke('extensions:reset-shortcut', id, name),
   // Updates, see src/main/extensionUpdates.ts
   extensionsUpdates: (): Promise<ExtensionUpdatesState> => ipcRenderer.invoke('extensions:updates'),
   extensionsCheckUpdates: (): Promise<ExtensionUpdatesState> => ipcRenderer.invoke('extensions:check-updates'),
@@ -490,6 +495,8 @@ declare global {
       extensionsRemoveSite: (id: string, rule: string, untilQuit: boolean) => Promise<ExtensionDetails[]>;
       /** Leave its icon out of the title bar strip, or show it again. */
       extensionsSetHidden: (id: string, hidden: boolean) => Promise<ExtensionDetails[]>;
+      extensionsSetShortcut: (id: string, name: string, accelerator: string | null) => Promise<ExtensionShortcutResult>;
+      extensionsResetShortcut: (id: string, name: string) => Promise<void>;
       /** Offered updates, Auto-update options and Google's flags, from the last check. */
       extensionsUpdates: () => Promise<ExtensionUpdatesState>;
       /** Ask the Web Store now; installs nothing but what Auto-update allows. Skips extensions that are off. */

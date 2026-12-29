@@ -31,7 +31,7 @@ switched to MIT (commit `62d7a6a` in samuelmaddock/electron-browser-shell).
 | File | What it does |
 |---|---|
 | `src/main/extensions.ts` | Creates `ElectronChromeExtensions` and `installChromeWebStore` on `session.defaultSession`. Maps library hooks to `TabManager`. Install confirmation dialog. `crx://` protocol for icons. Exposes `trackTab`, `markActiveTab`, `listExtensions`, `removeExtension`, `getExtensionContextMenuItems`, `openPopupWindow`. |
-| `src/main/extensionCommands.ts` | `chrome.commands`: manifest shortcuts as items of the **Extensions** application menu; `_execute_action` opens the popup, other commands go to `commands.onCommand`; fills in `commands.getAll`. See §2 below. |
+| `src/main/extensionCommands.ts` | `chrome.commands`: manifest shortcuts, or the keys the user gave them (`userData/extension-shortcuts.json`), as items of the **Extensions** application menu; `_execute_action` opens the popup, other commands go to `commands.onCommand`; fills in `commands.getAll`. See §2 below. |
 | `src/main/extensionInstallEvents.ts` | `chrome.runtime.onInstalled`, which Electron never fires: `install` for an extension id not seen before, `update` with `previousVersion` for a new version. Versions seen are kept in `userData/extension-installs.json`. See §2 below. |
 | `src/main/extensionOmnibox.ts` | `chrome.omnibox`, which neither Electron nor the library has: an extension's `omnibox.keyword` (Raindrop.io: `rd`) is a shortcut in the omnibar, or with none set by the user its rows come into every search; the router's handlers for `setDefaultSuggestion` and `suggest`, IPC `omnibox:start`, `input`, `enter`, `cancel` for the omnibar. See §2 below. |
 | `src/main/extensionLocale.ts` | `__MSG_key__` lookup in an extension's `_locales`, for names and command descriptions. |
@@ -98,14 +98,23 @@ Things to know when changing this code:
   (per platform, `Ctrl` = ⌘ on macOS, `MacCtrl` = Control), and `setupMenu` adds an **Extensions**
   menu with every command, rebuilt on each load/unload. A shortcut is bound only if no menu item of
   ours, no default key of a menu role and no overlay key (`OVERLAY_KEYS`, kept by hand like
-  `hotkeyGroups.ts`) has it, then first extension wins; the page
-  shows who has it otherwise. `_execute_action` opens the popup below the window's top-right corner
+  `hotkeyGroups.ts`) has it; then the keys the user gave commands come first, then the suggested
+  ones, each in load order; the page shows who has it otherwise. The user's keys
+  (`extension-shortcuts.json`, `{ id: { command: "Command+Shift+L" | null } }`) are recorded on
+  `browser://extensions` with the recorder of browser://settings → Keyboard Shortcuts
+  (`recordKeys`, see [commands.md](architecture/commands.md)): `setExtensionShortcut` refuses keys
+  of our menu and the overlays, naming the item ("New Tab", "Copy"), and takes keys from another
+  extension command, which then has none (one the user gave them to is set to `null`; one that had
+  them as suggested keys loses to the user's). Keys equal to the suggested ones drop the entry;
+  uninstalling drops the extension's entries. Only extensions that are on can be given keys, as in
+  Chrome's chrome://extensions/shortcuts. `_execute_action` opens the popup below the window's top-right corner
   (or fires `action.onClicked`), and the same keys on that popup close it. Other commands are sent as
   `commands.onCommand(name, tab)` through the library's internal `ctx.router.sendEvent`, which wakes a
   stopped worker. That and `api.commands.commandMap` (for `getAll`) are not public API; they are
   checked when used, and a library update that changes them stops the commands with a logged error.
-  Shortcuts are app-local menu accelerators, so `global: true` is ignored, and there is no UI to
-  change them.
+  Shortcuts are app-local menu accelerators, so `global: true` is ignored. When the user later
+  gives one of our commands keys an extension has, ours wins and the page shows the extension's as
+  taken by Sygn.
 - **`runtime.onInstalled`.** Electron adds extensions without Chromium's install step, so the
   native event never fires (nor does `onStartup`). `extensionInstallEvents.ts` compares each loaded
   extension with `extension-installs.json` (id → version): an unknown id gets
@@ -307,6 +316,11 @@ What the extension's menu sets is set here too, for extensions on or off:
   specific sites shows the field; the first site added makes it so. When you click it drops the
   allowed sites and the click grants, as Chrome's details page does.
 
+In **Details → Shortcuts** (`ExtensionShortcuts.tsx`), each command with its keys; while the
+extension is on, a click on the keys records new ones (Esc cancels), × takes them away and ↺ (shown
+once the user changed them) gives back the suggested ones. Under the row: keys refused and why, or
+whose they were. Keys lost to another command show struck through, with who has them.
+
 ---
 
 ## 3. Verified behaviour
@@ -368,6 +382,7 @@ Tested 2026-12-16 and 2026-12-17 on Electron 45.8.0, macOS, built app, isolated 
 | Default, hiding and the page, with three probes (2026-12-20; `<all_urls>`, `*://*/*`, `*://localhost/*` only; fresh profile) | ✅ at the first start the two any-host probes loaded with `host_permissions: []` and no content scripts, the localhost one untouched. A probe loaded at run time with `loadExtension` (as an install does) came up narrowed too. Hide from Title Bar: `extension-title-bar.json` written, the icon gone from the strip; **In title bar** on the page brought it back. On the page: a regex (`.*\.google\.com`) refused with the match-pattern message; `https://127.0.0.1:8765/foo` added as `127.0.0.1`; the localhost-only probe refused `example.com` ("does not ask for") and took `http://localhost:8765/x` as `localhost` after On specific sites; `*.Example.COM` became `*://*.example.com/*`, `bücher.de` `*://xn--bcher-kva.de/*` and its `www.`; × on a click grant dropped it from the manifest; On all sites put the published manifest back, and it stayed so after a restart (`all: true`) |
 | `chrome.omnibox` with a probe MV3 extension (2026-12-20; keyword `tt`, suggests after 150 ms; scratch build, fresh profile) | ✅ `tt` → "Tab Omnibox Test" hint; Tab → chip, `onInputStarted`, default row from `setDefaultSuggestion`; typing `a&b` → `onInputChanged` per keystroke, rows with `<match>`, `<url>`, `<dim>` and `&amp;` drawn as styled text; ↓ + Enter → `onInputEntered(content, 'newForegroundTab')` from ⌘T, and the extension's `tabs.create` opened it in front. `tt` + Space enters as Tab does; Backspace at the start → `tt` back as text and `onInputCancelled`; Escape → `onInputCancelled`. In the worker `Object.isFrozen(chrome)`, `chrome.runtime === browser.runtime`, `onInstalled` still ours |
 | The same probe without a shortcut (2026-12-20; `searchExtensionKeywords` `''`, scratch build) | ✅ `ab`: no rows of it, not started; `abc`, `abc x`, `exam`, `go abc` (trigger `tab`): its two rows between history and `Search "…"`, which stayed selected (since search suggestions they are ranked with the other rows, below the top one), one `onInputChanged` per pause; `example.org`, `ab cd`, `/Users/x`: none. ↓ pressed before its answer stayed on the same history row after it. Enter on its row → `onInputEntered(content, 'newForegroundTab')`, no `onInputCancelled` after; ⌘Enter → `newBackgroundTab`, the tab it made read `hidden`; Escape → `onInputCancelled`. On the settings page: Edit Shortcut… refused `go` (Google), `RD` (Raindrop.io), `a b`; took `om`; Use Its Own Shortcut dropped the setting; Suggest in Every Search set `''` and the row showed None; an engine could then take `tt` |
+| Shortcuts on the page (2026-12-29; `tests/e2e/extensionControls.test.ts`, a probe with `_execute_action` ⇧⌘9 and `probe` ⌥⇧P, macOS) | ✅ a click on `probe`'s keys and ⌃⌥J pressed (`sendInputEvent`) → the menu item bound to `Control+Alt+J`, the file `{ id: { probe: "Control+Alt+J" } }`. ⌘T refused as New Tab, ⌘C as Copy, ⇧J as needing a modifier. ⇧⌘9 moved from `_execute_action` (`tookFrom`), which then showed it struck through, taken by the probe; × left `probe` none (`null`) and the action got its keys back; ↺ gave back ⌥⇧P and emptied the file. Kept across a restart. Not tested: Windows/Linux, a real keypress from the keyboard, an extension's keys taken by a later Sygn hotkey |
 | Raindrop.io 6.8.7 `rd` (same profile, not signed in to Raindrop) | ✅ `chrome.omnibox` present, its default suggestion "Search" shown; Enter from ⌘L on `browser://home` → `newForegroundTab`, Raindrop opened `app.raindrop.io/…/sygn%20test` (its login page here). Its suggestions (bookmarks found by its server) not seen: without an account its `onInputChanged` never calls `suggest` |
 | `action.setIcon` with `runtime.getURL()` paths (Web Scrobbler's state icons) | ❌ before `extensionIcons.ts`: `crx://extension-icon` answered 200 with 0 bytes, a broken image in the title bar that never changed; ✅ after: paths stored as `/icons/action_playing_*.png`, a 38 × 38 PNG served and drawn by the title bar strip |
 
@@ -566,7 +581,6 @@ Extension IDs used above: Dark Reader `eimadpbcbfnmbkopoojfekhnkhdbieeh`, uBlock
 1. Ad blocking: wait for electron#55729 / #55700, or decide on a built-in blocker (§4).
 2. Implement `requestPermissions` with a dialog, like the install confirmation, keep what was granted
    across restarts and give it back to the library's map on load (see Smaller gaps).
-3. A way to change extension shortcuts (Chrome's chrome://extensions/shortcuts), and list them in the
-   command palette.
+3. List extension commands in the command palette.
 4. Packaging: make sure both libraries' preload files ship.
 5. Try password managers (Bitwarden, 1Password) and record the results in §3.

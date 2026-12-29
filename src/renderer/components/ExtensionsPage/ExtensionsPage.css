@@ -217,6 +217,27 @@
   @apply text-gray-300;
 }
 
+/* The keys of an extension that is on: a button that records new ones (ExtensionShortcuts.tsx) */
+.ExtensionsPage__keys {
+  @apply rounded cursor-pointer hover:ring-2 hover:ring-gray-200;
+}
+
+.ExtensionsPage__kbd.--recording {
+  @apply border-blue-300 bg-blue-50 text-blue-600 font-sans;
+}
+
+.ExtensionsPage__keys.--recording {
+  @apply ring-2 ring-blue-100;
+}
+
+.ExtensionsPage__shortcut-note {
+  @apply text-[11px] text-amber-600 mt-0.5;
+}
+
+.ExtensionsPage__shortcut-note.--error {
+  @apply text-red-600;
+}
+
 .ExtensionsPage__code {
   @apply font-mono text-[11px] text-gray-600 select-all;
 }

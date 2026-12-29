@@ -8,7 +8,7 @@ import { addSpace, allSpaces, cleanSpaceIcon, cleanSpaceName, moveSpace, newSpac
 import { registerContextMenu, popupListMenu, setupContextMenu } from './contextMenu';
 import { HistoryManager } from './HistoryManager';
 import { setupExtensions, listExtensions, removeExtension, openPopupWindow, extensionsLibrary } from './extensions';
-import { setupExtensionCommands, extensionCommandsMenu, extensionKeys } from './extensionCommands';
+import { setupExtensionCommands, extensionCommandsMenu, extensionKeys, setExtensionShortcut, resetExtensionShortcut } from './extensionCommands';
 import { setupExtensionInstallEvents } from './extensionInstallEvents';
 import { setupExtensionIconPaths } from './extensionIcons';
 import {
@@ -1399,6 +1399,19 @@ ipcMain.handle('extensions:remove-site', async (_event, id: unknown, rule: unkno
 ipcMain.handle('extensions:set-hidden', (_event, id: unknown, hidden: unknown) => {
   if (isExtensionId(id)) setExtensionHidden(id, hidden === true);
   return listInstalledExtensions();
+});
+
+// A command's keys, recorded on the page (keybindings:record); the menu and the page follow (extensionCommands.ts)
+ipcMain.handle('extensions:set-shortcut', (_event, id: unknown, name: unknown, accelerator: unknown) => {
+  if (!isExtensionId(id)) return { ok: false, error: 'invalid' };
+  const result = setExtensionShortcut(id, name, accelerator);
+  notifyExtensionsChanged();
+  return result;
+});
+
+ipcMain.handle('extensions:reset-shortcut', (_event, id: unknown, name: unknown) => {
+  if (isExtensionId(id)) resetExtensionShortcut(id, name);
+  notifyExtensionsChanged();
 });
 
 ipcMain.handle('extensions:uninstall', async (_event, id: unknown) => {

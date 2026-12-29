@@ -1,9 +1,12 @@
-import { BaseWindow, BrowserWindow, MenuItemConstructorOptions, session } from 'electron';
+import { app, BaseWindow, BrowserWindow, MenuItemConstructorOptions, session } from 'electron';
+import * as fs from 'fs';
+import * as path from 'path';
 import { localizer } from './extensionLocale';
 import { extensionPopupWindow, openExtensionPopup } from './extensionPopup';
 import type { TabManager } from './TabManager';
-import { removeRowAccelerator } from '../shared/commands';
+import { checkBindable, parseAccelerator, removeRowAccelerator } from '../shared/commands';
 import { QUIT_MENU_ID } from './confirmQuit';
+import { writeFileAtomic } from './writeFileAtomic';
 
 /**
  * chrome.commands: the keyboard shortcuts extensions declare in their manifest
@@ -18,9 +21,11 @@ import { QUIT_MENU_ID } from './confirmQuit';
  *   close it, as in Chrome;
  * - any other command goes to the extension as `commands.onCommand(name, tab)`.
  *
- * A suggested shortcut is assigned only if its keys are free: our menu items and
- * the default keys of the menu roles we use win, then extensions in load order.
- * browser://extensions shows each command's shortcut, or who has its keys.
+ * A shortcut is assigned only if its keys are free: our menu items and the default
+ * keys of the menu roles we use win, then the keys the user gave commands on
+ * browser://extensions (`extension-shortcuts.json`), then the suggested keys, each in
+ * extension load order. browser://extensions shows each command's shortcut, or who
+ * has its keys.
  *
  * Sending events and filling in `getAll` uses the library's internals, which its
  * public API does not cover (LibraryInternals). They are checked at call time, so
@@ -49,11 +54,21 @@ export interface ExtensionShortcut {
   description: string;
   /** Its keys here, in the platform's style ("⇧⌘L"); '' when it has none. */
   shortcut: string;
-  /** The keys the extension suggests, when they were taken. */
-  suggested?: string;
-  /** Who has the suggested keys. */
+  /** The keys it would have (the user's, or else the suggested ones), when they were taken. */
+  wanted?: string;
+  /** Who has the wanted keys. */
   takenBy?: string;
+  /** The keys the extension suggests, in the platform's style; '' for none. */
+  suggested: string;
+  /** The user gave it keys, or took them away: Reset gives back the suggested ones. */
+  custom: boolean;
 }
+
+/** What setting a command's keys on browser://extensions did. */
+export type ExtensionShortcutResult =
+  | { ok: true; /** The command that had these keys and now has none: "Extension: description". */ tookFrom?: string }
+  | { ok: false; error: 'modifier' | 'invalid' }
+  | { ok: false; error: 'reserved'; /** What has the keys: "New Tab", "Copy". */ owner: string };
 
 /** The parts of electron-chrome-extensions' internals used here (`#ctx`, `#api`), not public API. */
 interface LibraryInternals {
@@ -77,7 +92,9 @@ interface Command {
   description: string;
   /** Electron accelerator from `suggested_key` for this platform; '' if none or not usable here. */
   suggested: string;
-  /** What the menu binds: `suggested`, or '' when its keys are taken. */
+  /** The keys the user gave it (as toAccelerator writes them), null for none, undefined to keep `suggested`. */
+  custom?: string | null;
+  /** What the menu binds: `custom` or `suggested`, or '' when its keys are taken. */
   accelerator: string;
   takenBy?: string;
 }
@@ -125,6 +142,9 @@ const OVERLAY_KEYS = ['CmdOrCtrl+Enter', 'CmdOrCtrl+G', 'CmdOrCtrl+Shift+G', 'Cm
 
 /** Keys of the menu's roles and the overlays (normalized), and what has them; from the last menu built. */
 const reservedKeys = new Map<string, string>();
+/** Every key of the rest of the menu and the overlays (normalized), and what has them: "New Tab", "Copy". */
+const menuKeys = new Map<string, string>();
+const OVERLAYS = 'a key of the overlays (find bar, lists)';
 
 /** What has these keys if no command may take them (src/main/keyBindings.ts): "Copy", "the overlays". */
 export function reservedKeyOwner(accelerator: string): string | undefined {
@@ -184,6 +204,13 @@ export function toAccelerator(suggested: unknown): string {
   return [...['Command', 'Control', 'Alt', 'Shift'].filter((m) => mods.has(m)), key].join('+');
 }
 
+/** Keys from the recorder ("Cmd+Shift+L", src/main/keyBindings.ts) as toAccelerator writes them: "Command+Shift+L". */
+function fromRecorded(accelerator: string): string {
+  const { mods, key } = parseAccelerator(accelerator, isMac);
+  const names = [['cmd', 'Command'], ['ctrl', 'Control'], ['alt', 'Alt'], ['shift', 'Shift']] as const;
+  return [...names.filter(([m]) => mods.has(m)).map(([, name]) => name), key].join('+');
+}
+
 /** One spelling per key combination, to compare accelerators. */
 function normalize(accelerator: string): string {
   const parts = accelerator.split('+').filter(Boolean);
@@ -212,6 +239,102 @@ export function displayShortcut(accelerator: string): string {
     return ['Control', 'Alt', 'Shift', 'Command'].filter((m) => parts.includes(m)).map((m) => MAC_SYMBOLS[m]).join('') + key;
   }
   return [...parts.map((p) => (p === 'Control' ? 'Ctrl' : p)), key].join('+');
+}
+
+/* ────── The user's keys ────── */
+
+/**
+ * Keys the user gave commands on browser://extensions, in `userData/extension-shortcuts.json`:
+ * `{ "<extension id>": { "<command>": "Command+Shift+L" | null } }`, null for none, only the
+ * commands that differ from their suggested keys. Removed with the extension.
+ */
+type CustomKeys = Record<string, Record<string, string | null>>;
+
+const SHORTCUTS_FILE = () => path.join(app.getPath('userData'), 'extension-shortcuts.json');
+let customKeys: CustomKeys = {};
+
+function loadCustomKeys() {
+  customKeys = {};
+  try {
+    const data: unknown = JSON.parse(fs.readFileSync(SHORTCUTS_FILE(), 'utf-8'));
+    if (!data || typeof data !== 'object') return;
+    for (const [id, own] of Object.entries(data)) {
+      if (!/^[a-p]{32}$/.test(id) || !own || typeof own !== 'object') continue;
+      for (const [name, keys] of Object.entries(own)) {
+        if (keys === null || (typeof keys === 'string' && checkBindable(keys, isMac) === 'ok')) (customKeys[id] ??= {})[name] = keys;
+      }
+    }
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') console.error('[Extensions] Could not read extension-shortcuts.json:', err);
+  }
+}
+
+function saveCustomKeys() {
+  for (const [id, own] of Object.entries(customKeys)) if (Object.keys(own).length === 0) delete customKeys[id];
+  try {
+    writeFileAtomic(SHORTCUTS_FILE(), JSON.stringify(customKeys, null, 2));
+  } catch (err) {
+    console.error('[Extensions] Could not save extension-shortcuts.json:', err);
+  }
+  host?.onChange();
+}
+
+/** The keys the user gave the command, null for none, undefined when it has its suggested keys. */
+function customOf(extensionId: string, name: string): string | null | undefined {
+  const own = customKeys[extensionId];
+  return own && Object.prototype.hasOwnProperty.call(own, name) ? own[name] : undefined;
+}
+
+const loadedCommand = (extensionId: string, name: string) => commands.find((c) => c.extensionId === extensionId && c.name === name);
+
+/**
+ * Give a command of an extension that is on these keys (from the recorder), or none (null). Keys
+ * of our menu or the overlays are refused; keys another extension command has are taken from it.
+ * The keys the extension suggests drop the setting.
+ */
+export function setExtensionShortcut(extensionId: string, name: unknown, accelerator: unknown): ExtensionShortcutResult {
+  const command = typeof name === 'string' ? loadedCommand(extensionId, name) : undefined;
+  if (!command) return { ok: false, error: 'invalid' };
+  const own = (customKeys[extensionId] ??= {});
+  if (accelerator === null) {
+    if (command.suggested) own[command.name] = null;
+    else delete own[command.name];
+    saveCustomKeys();
+    return { ok: true };
+  }
+  if (typeof accelerator !== 'string') return { ok: false, error: 'invalid' };
+  const check = checkBindable(accelerator, isMac);
+  if (check !== 'ok') return { ok: false, error: check };
+  const keys = fromRecorded(accelerator);
+  const key = normalize(keys);
+  const owner = menuKeys.get(key);
+  if (owner) return { ok: false, error: 'reserved', owner };
+  const same = (c: { extensionId: string; name: string }) => c.extensionId === extensionId && c.name === command.name;
+  const holder = commands.find((c) => !same(c) && c.accelerator && normalize(c.accelerator) === key);
+  // One command per key combination: whoever the user gave these keys before has none now.
+  for (const [id, keysOf] of Object.entries(customKeys)) {
+    for (const [other, acc] of Object.entries(keysOf)) {
+      if (acc && normalize(acc) === key && !same({ extensionId: id, name: other })) keysOf[other] = null;
+    }
+  }
+  if (command.suggested && normalize(command.suggested) === key) delete own[command.name];
+  else own[command.name] = keys;
+  saveCustomKeys();
+  return { ok: true, tookFrom: holder ? `${holder.extensionName}: ${holder.description}` : undefined };
+}
+
+/** Back to the keys the extension suggests (if no one has them meanwhile). */
+export function resetExtensionShortcut(extensionId: string, name: unknown) {
+  if (typeof name !== 'string' || customOf(extensionId, name) === undefined) return;
+  delete customKeys[extensionId][name];
+  saveCustomKeys();
+}
+
+/** An uninstalled extension's keys go with it. */
+export function forgetExtensionShortcuts(extensionId: string) {
+  if (!customKeys[extensionId]) return;
+  delete customKeys[extensionId];
+  saveCustomKeys();
 }
 
 /* ────── The commands of loaded extensions ────── */
@@ -257,6 +380,7 @@ export function setupExtensionCommands(h: ExtensionCommandsHost) {
   };
   session.defaultSession.extensions.on('extension-loaded', reread);
   session.defaultSession.extensions.on('extension-unloaded', reread);
+  loadCustomKeys();
   readCommands();
   host.onChange();
 }
@@ -270,33 +394,44 @@ function eachItem(items: MenuItemConstructorOptions[], fn: (item: MenuItemConstr
   }
 }
 
-/** Give each command its suggested keys unless `template` (the rest of the menu) or an earlier extension has them. */
+/**
+ * Give each command the keys the user gave it, else its suggested keys, unless `template` (the rest
+ * of the menu) or an earlier command has them: the user's keys first, then the suggested ones.
+ */
 function assignShortcuts(template: MenuItemConstructorOptions[]) {
   const taken = new Map<string, string>();
   reservedKeys.clear();
+  menuKeys.clear();
   for (const keys of OVERLAY_KEYS) {
     taken.set(normalize(keys), OURS);
-    reservedKeys.set(normalize(keys), 'a key of the overlays (find bar, lists)');
+    reservedKeys.set(normalize(keys), OVERLAYS);
+    menuKeys.set(normalize(keys), OVERLAYS);
   }
   eachItem(template, (item) => {
     const keys = typeof item.accelerator === 'string' ? item.accelerator : item.role ? ROLE_ACCELERATORS[item.role.toLowerCase()] : undefined;
-    if (keys) taken.set(normalize(keys), OURS);
+    if (!keys) return;
+    taken.set(normalize(keys), OURS);
     const owner = item.id === QUIT_MENU_ID ? 'Quit' : item.role && (ROLE_LABELS[item.role.toLowerCase()] ?? item.role);
-    if (keys && owner) reservedKeys.set(normalize(keys), owner);
+    if (owner) reservedKeys.set(normalize(keys), owner);
+    menuKeys.set(normalize(keys), owner || item.label || OURS);
   });
-  for (const command of commands) {
-    command.accelerator = '';
-    command.takenBy = undefined;
-    if (!command.suggested) continue;
-    const key = normalize(command.suggested);
+  const bind = (command: Command, keys: string) => {
+    const key = normalize(keys);
     const owner = taken.get(key);
     if (owner) {
       command.takenBy = owner;
-      continue;
+      return;
     }
     taken.set(key, command.extensionName);
-    command.accelerator = command.suggested;
+    command.accelerator = keys;
+  };
+  for (const command of commands) {
+    command.accelerator = '';
+    command.takenBy = undefined;
+    command.custom = customOf(command.extensionId, command.name);
   }
+  for (const command of commands) if (command.custom) bind(command, command.custom);
+  for (const command of commands) if (command.custom === undefined && command.suggested) bind(command, command.suggested);
   fillInGetAll();
 }
 
@@ -318,7 +453,7 @@ export function extensionCommandsMenu(
   template: MenuItemConstructorOptions[],
   head: MenuItemConstructorOptions[],
 ): MenuItemConstructorOptions {
-  assignShortcuts(template);
+  assignShortcuts([...template, ...head]);
   const items: MenuItemConstructorOptions[] = commands.map((command) => ({
     label: `${command.extensionName}: ${command.description}`,
     accelerator: command.accelerator || undefined,
@@ -409,15 +544,21 @@ function runCommand(command: Command) {
 
 /* ────── browser://extensions ────── */
 
-/** An extension's commands and their keys here; for one that is off, the keys it suggests. */
+/** An extension's commands and their keys here; for one that is off, the keys it would have (the user's, else the suggested ones). */
 export function extensionShortcuts(extensionId: string, extensionName: string, dir: string, manifest: unknown, enabled: boolean): ExtensionShortcut[] {
   const own = enabled ? commands.filter((c) => c.extensionId === extensionId) : [];
   const list = own.length > 0 ? own : readManifestCommands(extensionId, extensionName, dir, manifest);
-  return list.map((c) => ({
-    name: c.name,
-    description: c.description,
-    shortcut: displayShortcut(own.length > 0 ? c.accelerator : c.suggested),
-    suggested: c.takenBy ? displayShortcut(c.suggested) : undefined,
-    takenBy: c.takenBy,
-  }));
+  return list.map((c) => {
+    const custom = customOf(extensionId, c.name);
+    const wanted = custom === undefined ? c.suggested : custom ?? '';
+    return {
+      name: c.name,
+      description: c.description,
+      shortcut: displayShortcut(own.length > 0 ? c.accelerator : wanted),
+      wanted: c.takenBy ? displayShortcut(wanted) : undefined,
+      takenBy: c.takenBy,
+      suggested: displayShortcut(c.suggested),
+      custom: custom !== undefined,
+    };
+  });
 }

@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { uninstallExtension } from 'electron-chrome-web-store';
 import { closeExtensionPopup } from './extensionPopup';
-import { extensionShortcuts, type ExtensionShortcut } from './extensionCommands';
+import { extensionShortcuts, forgetExtensionShortcuts, type ExtensionShortcut } from './extensionCommands';
 import { localizer, readJson } from './extensionLocale';
 import { forgetSiteAccess, originalManifest, prepareManifest, siteAccessDetails, type SiteAccessDetails } from './extensionSiteAccess';
 import { forgetExtensionVisibility, isExtensionHidden } from './extensionVisibility';
@@ -315,6 +315,7 @@ export async function uninstallInstalledExtension(id: string): Promise<void> {
     await fs.promises.rm(path.join(disabledDir(), id), { recursive: true, force: true });
     forgetSiteAccess(id);
     forgetExtensionVisibility(id);
+    forgetExtensionShortcuts(id);
   } finally {
     changed();
   }
