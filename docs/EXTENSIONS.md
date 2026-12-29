@@ -276,7 +276,8 @@ instead of `browserAction.activate('contextmenu')`. Everything it sets is also s
   So a restricted extension loads with a narrowed `manifest.json`: `host_permissions`, MV2 host
   `permissions` and `content_scripts[].matches` cut down to the allowed sites (the hosts both the
   pattern and the rule match, the pattern's own scheme, port and path kept), a content script left
-  with no match dropped, patterns of other schemes (`file:`) kept. The published manifest waits
+  with no match dropped, patterns of other schemes (`file:`) kept, and `<all_urls>` leaves its
+  `file:///*` part (see File URLs). The published manifest waits
   beside it as `manifest.sygn-original.json` (no `_` prefix: Chromium reserves those) and goes back
   when the extension has all sites again. `prepareOnLoad` wraps `session.extensions.loadExtension`
   (the library uses that same object) so that `prepareManifest` runs before every load: the Web
@@ -351,6 +352,16 @@ What a missing permission does depends on who implements the API:
 `chrome.permissions.getAll` and `contains` follow the loaded manifest, so a revoked permission reads
 as not granted; `runtime.getManifest()` returns the narrowed manifest.
 
+**File URLs.** As in Chrome, no extension reads `file://` pages until allowed on the page ("Allow
+access to file URLs", shown only for an extension whose published manifest names `<all_urls>` or a
+`file:` pattern: `asksForFileUrls`). Saved as `fileAccess: true` in `extension-permissions.json`;
+`prepareOnLoad` passes `allowFileAccess` to every `loadExtension` of an installed extension, and a
+change loads it again even though its manifest stays the same (`reloadExtension(id, { always })`).
+Chromium enforces the rest: content scripts on `file:` matches (tried), host access to local files
+(not tried).
+Our own pages were `file://` before and are now `sygn-app://app/` (`appPages.ts`,
+[overlay.md](architecture/overlay.md)), so allowing file URLs does not reach `window.browserAPI`.
+
 ### The overlay (`Cmd+Shift+E`)
 
 Type to filter, `↑/↓` to select, `Enter` to activate (opens the popup or fires
@@ -380,6 +391,8 @@ What the extension's menu sets is set here too, for extensions on or off:
 - In **Details**, **Search results** (only for an extension whose content scripts reach such a page):
   Allow on search results pages of the built-in engines, off by default (see Search results pages
   below).
+- In **Details**, **File URLs** (only for an extension that asks for `file:` or `<all_urls>`): Allow
+  access to file URLs, off by default (see File URLs under Permissions).
 - In **Details**, **Permissions**: each API permission it asks for as published; a click takes one
   away (struck out) or gives it back, and the extension restarts if it is on (see Permissions below).
   A line under them says the extension may not work without one.
@@ -463,6 +476,7 @@ Tested 2026-12-16 and 2026-12-17 on Electron 45.8.0, macOS, built app, isolated 
 | Permissions taken away (2026-12-29; `tests/e2e/extensionControls.test.ts`, a probe asking for `storage`, `contextMenus`, `cookies`, macOS) | ✅ before: `storage.local` and `cookies.getAll` answered, `cookies.onChanged` came for a cookie set in the session, `notifications.getAll` (never asked for) answered `undefined`. Without `cookies`: `manifest.json` lost it, the published one kept in `manifest.sygn-original.json`, `extension-permissions.json` `{ id: { revoked: ["cookies"] } }`; `cookies.getAll` answered `undefined`, no `onChanged` for a new cookie. Without `storage`: `chrome.storage` undefined in the worker. Both given back: `manifest.json` equal to the published one, the kept copy gone, both APIs and `onChanged` back. Not tried: real extensions without a permission, `webNavigation` and `contextMenus` refused (same code path as `cookies`), an update while one is taken away, Windows/Linux |
 | Search results pages (2026-12-29; `tests/e2e/extensionControls.test.ts`, a probe with a content script on `*://www.google.com/*`, `www.google.com` mapped to the test server with `--host-resolver-rules`, plain HTTP, macOS) | ✅ by default its `exclude_globs` had the results globs, its other script on 127.0.0.1 none; the script ran on `www.google.com/p/about`, not on `/search?q=…`. Allowed: `manifest.json` equal to the published one, the kept copy gone, the script ran on `/search?q=…`; closed again, it did not. Not tried: real Google over HTTPS, the other engines, an extension with `<all_urls>` scripts, Windows/Linux |
 | Ask and day grants (2026-12-29; `tests/e2e/extensionControls.test.ts`, the probe asking for 127.0.0.1 and `www.google.com`, macOS) | ✅ Ask set on the page: `host_permissions: []`. A tab on 127.0.0.1 in front → the question "E2E Controls Probe wants to read and change 127.0.0.1"; For a Day (a synthetic click on its button) → a day grant ending 24 h later, the page loaded again and the content script ran, Ask kept. On google.com: Not Now → the question gone, none on the next google.com page. A grant written to end 5 s after the start: allowed at the start, then dropped and the manifest narrowed again, the file left with `{ sites: [], ask: true }`. Looked at in a capture: the question with its three buttons, the page's card. Not tried: the menu's new items (clicked), Always, the 20 s timeout, two extensions asking at once, Windows/Linux |
+| File URLs (2026-12-29; `tests/e2e/extensionControls.test.ts`, the probe with a content script on `file:///*`, macOS) | ✅ off by default: its script did not run on a local `file://` page. Allowed on the page: `extension-permissions.json` `{ id: { fileAccess: true } }`, the script ran on a new `file://` tab; `browser://extensions` was `sygn-app://app/index.html#/extensions` and the overlay `sygn-app://app/index.html`, the script in neither. Off again: it did not run. Not tried: a real extension (a PDF viewer, a JSON viewer), `<all_urls>` host access to files through `fetch`, Windows/Linux |
 | Raindrop.io 6.8.7 `rd` (same profile, not signed in to Raindrop) | ✅ `chrome.omnibox` present, its default suggestion "Search" shown; Enter from ⌘L on `browser://home` → `newForegroundTab`, Raindrop opened `app.raindrop.io/…/sygn%20test` (its login page here). Its suggestions (bookmarks found by its server) not seen: without an account its `onInputChanged` never calls `suggest` |
 | `action.setIcon` with `runtime.getURL()` paths (Web Scrobbler's state icons) | ❌ before `extensionIcons.ts`: `crx://extension-icon` answered 200 with 0 bytes, a broken image in the title bar that never changed; ✅ after: paths stored as `/icons/action_playing_*.png`, a 38 × 38 PNG served and drawn by the title bar strip |
 

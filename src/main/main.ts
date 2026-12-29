@@ -15,7 +15,7 @@ import { appPageUrl, registerAppScheme, serveAppPages } from './appPages';
 import { setupExtensionIconInk, setupExtensionIconPaths } from './extensionIcons';
 import {
   setupExtensionMenu, showExtensionMenu, ensureClickAccess, sendActionClick, clickExtensionAction, setSiteAccessModeFromPage,
-  addSiteFromPage, removeSiteFromPage, setPermissionFromPage, setSearchPagesFromPage,
+  addSiteFromPage, removeSiteFromPage, setPermissionFromPage, setSearchPagesFromPage, setFileAccessFromPage,
 } from './extensionMenu';
 import { watchExtensionVisibility, hiddenExtensions, setExtensionHidden } from './extensionVisibility';
 import {
@@ -1397,6 +1397,12 @@ ipcMain.handle('extensions:add-site', async (_event, id: unknown, input: unknown
 
 ipcMain.handle('extensions:remove-site', async (_event, id: unknown, rule: unknown, kind: unknown) => {
   if (isExtensionId(id) && typeof rule === 'string' && (kind === 'site' || kind === 'day' || kind === 'quit')) await removeSiteFromPage(id, rule, kind);
+  return listInstalledExtensions();
+});
+
+// file:// URLs, or not (extensionPermissions.ts); the extension restarts if it is on
+ipcMain.handle('extensions:set-file-access', async (_event, id: unknown, allowed: unknown) => {
+  if (isExtensionId(id)) await setFileAccessFromPage(id, allowed === true);
   return listInstalledExtensions();
 });
 

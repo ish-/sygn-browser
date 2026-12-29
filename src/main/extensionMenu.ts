@@ -5,7 +5,9 @@ import {
   restoreSiteAccess, setSiteAccess, setSiteAccessMode, siteAccess, siteOf, snapshotSiteAccess, type SiteAccess,
 } from './extensionSiteAccess';
 import { isExtensionHidden, setExtensionHidden } from './extensionVisibility';
-import { apiPermissions, restorePermissions, revokedPermissions, setPermissionRevoked, setSearchPagesAllowed, snapshotPermissions } from './extensionPermissions';
+import {
+  apiPermissions, restorePermissions, revokedPermissions, setFileAccessAllowed, setPermissionRevoked, setSearchPagesAllowed, snapshotPermissions,
+} from './extensionPermissions';
 import { extensionDir, extensionOptionsUrl, loadExtensionAgain, notifyExtensionsChanged, reloadExtension } from './installedExtensions';
 import type { TabManager } from './TabManager';
 
@@ -105,7 +107,7 @@ function whenListening(id: string, eventName: string): Promise<void> {
  * the extension with it, if it is on. If it does not load, `undo` puts the old state back, which is
  * loaded, and the error thrown. Resolves with whether the extension was loaded again.
  */
-async function changeManifest(id: string, what: string, change: () => void, undo: () => void): Promise<boolean> {
+async function changeManifest(id: string, what: string, change: () => void, undo: () => void, always = false): Promise<boolean> {
   const ext = loaded(id);
   change();
   if (!ext) {
@@ -114,7 +116,7 @@ async function changeManifest(id: string, what: string, change: () => void, undo
     return false;
   }
   try {
-    return await reloadExtension(id);
+    return await reloadExtension(id, { always });
   } catch (err) {
     console.error(`[Extensions] ${ext.name}: ${what} not changed:`, err);
     undo();
@@ -281,6 +283,13 @@ export async function setPermissionFromPage(id: string, permission: string, gran
   if (revokedPermissions(id).includes(permission) === !granted) return;
   const before = snapshotPermissions(id);
   await changeManifest(id, 'permissions', () => setPermissionRevoked(id, permission, !granted), () => restorePermissions(id, before));
+}
+
+/** Let it read file:// URLs (extensionPermissions.ts), or not: it loads again with `allowFileAccess`. */
+export async function setFileAccessFromPage(id: string, allowed: boolean) {
+  installed(id);
+  const before = snapshotPermissions(id);
+  await changeManifest(id, 'file access', () => setFileAccessAllowed(id, allowed), () => restorePermissions(id, before), true);
 }
 
 /** Let its content scripts onto search results pages (extensionSiteAccess.ts, excludeSearchPages), or not. */

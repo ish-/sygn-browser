@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { launch, type App } from './lib/app.ts';
 import { TestServer } from './lib/server.ts';
 
@@ -66,6 +67,7 @@ function writeProbe(profile: string, id: string, key: string) {
       { matches: ['http://127.0.0.1/*'], js: ['content.js'] },
       // www.google.com is 127.0.0.1 here (LAUNCH_ARGS)
       { matches: ['*://www.google.com/*'], js: ['google.js'] },
+      { matches: ['file:///*'], js: ['file.js'] },
     ],
     commands: {
       _execute_action: { suggested_key: { default: 'Ctrl+Shift+9' } },
@@ -75,6 +77,7 @@ function writeProbe(profile: string, id: string, key: string) {
   }));
   fs.writeFileSync(path.join(dir, 'content.js'), CONTENT);
   fs.writeFileSync(path.join(dir, 'google.js'), `document.documentElement.dataset.e2eGoogle = 'ran';`);
+  fs.writeFileSync(path.join(dir, 'file.js'), `document.documentElement.dataset.e2eFile = 'ran';`);
   fs.writeFileSync(path.join(dir, 'sw.js'), WORKER);
 }
 
@@ -336,4 +339,39 @@ test('Ask: a page it wants asks; For a Day allows the site until the day ends, N
 
   page = await extensionsPage();
   await app.inTab(page, (id) => (window as any).browserAPI.extensionsSetSiteAccess(id, 'all'), probe.id);
+});
+
+test('File URLs: off by default, allowed on the page; our own pages are out of reach either way', async () => {
+  const page = await extensionsPage();
+  const state = () => app.inTab(page, (id) => (window as any).browserAPI.extensionsInstalled().then((list: any[]) => list.find((e) => e.id === id).fileAccess), probe.id);
+  const setFileAccess = (allowed: boolean) => app.inTab(page, (id, allowed) => (window as any).browserAPI.extensionsSetFileAccess(id, allowed), probe.id, allowed);
+  const fileScriptRan = (t: string) => app.inTab(t, () => document.documentElement.dataset.e2eFile === 'ran');
+  const local = path.join(profile, 'local-page.html');
+  fs.writeFileSync(local, '<!doctype html><title>Local</title>');
+  const url = pathToFileURL(local).href;
+
+  assert.equal(await state(), 'off');
+  let t = await app.openTab(url);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(await fileScriptRan(t), false);
+
+  await setFileAccess(true);
+  assert.equal(await state(), 'on');
+  assert.deepEqual(readJson(path.join(profile, 'extension-permissions.json')), { [probe.id]: { fileAccess: true } });
+  t = await app.openTab(url);
+  await app.poll(() => fileScriptRan(t), { what: 'the file:// script once allowed' });
+
+  // Our pages are sygn-app://, which no match pattern names (appPages.ts)
+  const ours = await extensionsPage();
+  assert.equal(await app.eval((ctx, id) => ctx.wc(id)!.getURL(), ours), 'sygn-app://app/index.html#/extensions');
+  assert.match(await app.eval((ctx) => ctx.overlay().getURL()), /^sygn-app:\/\/app\/index\.html/);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(await fileScriptRan(ours), false);
+  assert.equal(await app.inOverlay(() => document.documentElement.dataset.e2eFile ?? null), null);
+
+  await setFileAccess(false);
+  assert.equal(await state(), 'off');
+  t = await app.openTab(url);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(await fileScriptRan(t), false);
 });

@@ -503,6 +503,26 @@ function ExtensionCard(props: {
             )}
           </Show>
 
+          {/* Chrome's "Allow access to file URLs", off by default (src/main/extensionPermissions.ts) */}
+          <Show when={e().fileAccess}>
+            {(fileAccess) => (
+              <>
+                <dt>File URLs</dt>
+                <dd>
+                  <label class="ExtensionsPage__check" title="Local files opened in tabs (file://). Changing this restarts it">
+                    <input
+                      type="checkbox"
+                      checked={fileAccess() === 'on'}
+                      disabled={busy()}
+                      onChange={(ev) => void run(() => window.browserAPI.extensionsSetFileAccess(e().id, ev.currentTarget.checked))}
+                    />
+                    Allow access to file URLs
+                  </label>
+                </dd>
+              </>
+            )}
+          </Show>
+
           <dt>Permissions</dt>
           <dd class="--stack">
             <Show when={e().permissions.length > 0} fallback={<span class="ExtensionsPage__none">None</span>}>

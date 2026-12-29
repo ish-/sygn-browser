@@ -21,13 +21,19 @@ import { writeFileAtomic } from './writeFileAtomic';
  * built-in search engines, which are closed to them by default (extensionSiteAccess.ts,
  * excludeSearchPages).
  *
- * Saved in extension-permissions.json: `{ id: { revoked?: ["cookies"], searchPages?: true } }`.
+ * And whether it may read file:// URLs (Chrome's "Allow access to file URLs", off by default):
+ * Electron's `loadExtension(path, { allowFileAccess })`, which prepareOnLoad passes on each load.
+ * Our own pages are not file:// (appPages.ts), so this reaches local files only.
+ *
+ * Saved in extension-permissions.json: `{ id: { revoked?: ["cookies"], searchPages?: true, fileAccess?: true } }`.
  */
 
 export interface PermissionsEntry {
   revoked?: string[];
   /** Its content scripts may run on search results pages. */
   searchPages?: true;
+  /** It may read file:// URLs. */
+  fileAccess?: true;
 }
 
 let store: Record<string, PermissionsEntry> | null = null;
@@ -37,11 +43,12 @@ const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter(
 const isMatchPattern = (p: string) => p === '<all_urls>' || p.includes('://');
 
 /** The entry without empty parts, or undefined when nothing is left. */
-function clean(entry: { revoked?: unknown; searchPages?: unknown } | undefined): PermissionsEntry | undefined {
+function clean(entry: { revoked?: unknown; searchPages?: unknown; fileAccess?: unknown } | undefined): PermissionsEntry | undefined {
   const revoked = strings(entry?.revoked);
   const result: PermissionsEntry = {};
   if (revoked.length > 0) result.revoked = [...new Set(revoked)];
   if (entry?.searchPages === true) result.searchPages = true;
+  if (entry?.fileAccess === true) result.fileAccess = true;
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
@@ -50,7 +57,7 @@ function entries(): Record<string, PermissionsEntry> {
   const saved = readJson(storeFile());
   store = {};
   if (saved && typeof saved === 'object') {
-    for (const [id, entry] of Object.entries(saved as Record<string, { revoked?: unknown; searchPages?: unknown }>)) {
+    for (const [id, entry] of Object.entries(saved as Record<string, { revoked?: unknown; searchPages?: unknown; fileAccess?: unknown }>)) {
       const kept = clean(entry);
       if (/^[a-p]{32}$/.test(id) && kept) store[id] = kept;
     }
@@ -94,6 +101,26 @@ export function searchPagesAllowed(id: string): boolean {
 export function setSearchPagesAllowed(id: string, allowed: boolean) {
   const { searchPages: _, ...rest } = entries()[id] ?? {};
   put(id, allowed ? { ...rest, searchPages: true } : rest);
+}
+
+/** It may read file:// URLs (loaded with `allowFileAccess`). */
+export function fileAccessAllowed(id: string): boolean {
+  return entries()[id]?.fileAccess === true;
+}
+
+export function setFileAccessAllowed(id: string, allowed: boolean) {
+  const { fileAccess: _, ...rest } = entries()[id] ?? {};
+  put(id, allowed ? { ...rest, fileAccess: true } : rest);
+}
+
+/** Whether a manifest asks for file:// URLs at all (`<all_urls>`, `file:` patterns): else allowing them does nothing. */
+export function asksForFileUrls(manifest: any): boolean {
+  const patterns = [
+    ...strings(manifest?.permissions),
+    ...strings(manifest?.host_permissions),
+    ...(Array.isArray(manifest?.content_scripts) ? manifest.content_scripts : []).flatMap((cs: any) => strings(cs?.matches)),
+  ];
+  return patterns.some((p) => p === '<all_urls>' || p.startsWith('file:'));
 }
 
 /** The extension's entry as it is, to put back with restorePermissions after a reload that failed. */

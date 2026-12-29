@@ -7,7 +7,7 @@ import { extensionShortcuts, forgetExtensionShortcuts, type ExtensionShortcut } 
 import { localizer, readJson } from './extensionLocale';
 import { contentScriptsReachSearchPages, forgetSiteAccess, originalManifest, prepareManifest, siteAccessDetails, type SiteAccessDetails } from './extensionSiteAccess';
 import { forgetExtensionVisibility, isExtensionHidden } from './extensionVisibility';
-import { apiPermissions, forgetExtensionPermissions, revokedPermissions, searchPagesAllowed } from './extensionPermissions';
+import { apiPermissions, asksForFileUrls, fileAccessAllowed, forgetExtensionPermissions, revokedPermissions, searchPagesAllowed } from './extensionPermissions';
 
 export type { ExtensionShortcut };
 
@@ -45,6 +45,8 @@ export interface ExtensionDetails {
    * default, allowed on the page; null when none of them reaches such a page (extensionSiteAccess.ts).
    */
   searchPages: 'closed' | 'allowed' | null;
+  /** Whether it may read file:// URLs; null when it asks for none (extensionPermissions.ts). */
+  fileAccess: 'off' | 'on' | null;
   /** Has a toolbar action (an icon in the title bar strip). */
   hasAction: boolean;
   /** Its icon is left out of the title bar strip (extensionVisibility.ts). */
@@ -184,6 +186,7 @@ function describe(id: string, dir: string, manifest: Manifest, enabled: boolean,
     revokedPermissions: revokedPermissions(id).filter((p) => permissions.includes(p)),
     siteAccess: siteAccessDetails(id, published),
     searchPages: contentScriptsReachSearchPages(published) ? (searchPagesAllowed(id) ? 'allowed' : 'closed') : null,
+    fileAccess: asksForFileUrls(published) ? (fileAccessAllowed(id) ? 'on' : 'off') : null,
     hasAction: Boolean(manifest.action || manifest.browser_action || manifest.page_action),
     hidden: isExtensionHidden(id),
     hasOptions: Boolean(manifest.options_ui?.page || manifest.options_page),
@@ -348,13 +351,14 @@ export async function withExtensionLock<T>(id: string, task: () => Promise<T>): 
  * Load an extension again with the manifest its site access gives it now (extensionSiteAccess.ts):
  * Electron cannot change what a loaded extension may reach. Its worker restarts, chrome.storage.session
  * is emptied, and its content scripts in open pages lose their extension until the page loads again.
- * Resolves with false when manifest.json did not change, so nothing was reloaded.
+ * Resolves with false when manifest.json did not change, so nothing was reloaded, unless `always`
+ * (a change of what it is loaded with, `allowFileAccess`, rather than of its manifest).
  */
-export async function reloadExtension(id: string): Promise<boolean> {
+export async function reloadExtension(id: string, opts: { always?: boolean } = {}): Promise<boolean> {
   return withExtensionLock(id, async () => {
     const ext = session.defaultSession.extensions.getExtension(id);
     if (!ext) return false;
-    if (!prepareManifest(id, ext.path)) return false;
+    if (!prepareManifest(id, ext.path) && !opts.always) return false;
     closeExtensionPopup(id);
     session.defaultSession.extensions.removeExtension(id);
     await loadAndStart(ext.path);

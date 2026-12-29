@@ -2,7 +2,7 @@ import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { readJson } from './extensionLocale';
-import { dropRevokedPermissions, searchPagesAllowed } from './extensionPermissions';
+import { dropRevokedPermissions, fileAccessAllowed, searchPagesAllowed } from './extensionPermissions';
 import { writeFileAtomic } from './writeFileAtomic';
 
 /**
@@ -285,10 +285,14 @@ function narrowSitePattern(p: Pattern, rule: string): string[] {
   });
 }
 
-/** Every site pattern in `patterns` cut down to `rules`; other patterns kept as they are. */
+/**
+ * Every site pattern in `patterns` cut down to `rules`; other patterns kept as they are. `<all_urls>`
+ * keeps its file:// part (`file:///*`), which only an extension allowed file URLs gets to use.
+ */
 function narrowPatterns(patterns: string[], rules: string[]): string[] {
   const result = new Set<string>();
   for (const pattern of patterns) {
+    if (pattern === '<all_urls>') result.add('file:///*');
     const p = sitePattern(pattern);
     if (!p) {
       result.add(pattern);
@@ -469,9 +473,10 @@ export function prepareManifest(id: string, dir: string): boolean {
 }
 
 /**
- * Every extension loaded from `extensionsDir/<id>/<version>` gets its manifest prepared first:
- * electron-chrome-web-store loads at startup and right after an install with no hook between
- * unpacking and loading, so the wrap is the one place that sees every load.
+ * Every extension loaded from `extensionsDir/<id>/<version>` gets its manifest prepared first, and
+ * `allowFileAccess` as the user set it (extensionPermissions.ts): electron-chrome-web-store loads at
+ * startup and right after an install with no hook between unpacking and loading, so the wrap is the
+ * one place that sees every load.
  */
 export function prepareOnLoad(extensions: Electron.Extensions, extensionsDir: string) {
   const load = extensions.loadExtension.bind(extensions);
@@ -484,6 +489,7 @@ export function prepareOnLoad(extensions: Electron.Extensions, extensionsDir: st
       } catch (err) {
         console.error(`[Extensions] Site access of ${id} not applied:`, err);
       }
+      return load(dir, { ...options, allowFileAccess: fileAccessAllowed(id) });
     }
     return options ? load(dir, options) : load(dir);
   };

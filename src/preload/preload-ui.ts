@@ -241,6 +241,7 @@ contextBridge.exposeInMainWorld('browserAPI', {
     ipcRenderer.invoke('extensions:remove-site', id, rule, kind),
   extensionsSetHidden: (id: string, hidden: boolean): Promise<ExtensionDetails[]> => ipcRenderer.invoke('extensions:set-hidden', id, hidden),
   extensionsSetSearchPages: (id: string, allowed: boolean): Promise<ExtensionDetails[]> => ipcRenderer.invoke('extensions:set-search-pages', id, allowed),
+  extensionsSetFileAccess: (id: string, allowed: boolean): Promise<ExtensionDetails[]> => ipcRenderer.invoke('extensions:set-file-access', id, allowed),
   extensionsSetPermission: (id: string, permission: string, granted: boolean): Promise<ExtensionDetails[]> =>
     ipcRenderer.invoke('extensions:set-permission', id, permission, granted),
   /** Keys recorded with keyBindingRecord, or null for none. */
@@ -499,6 +500,7 @@ declare global {
       /** Leave its icon out of the title bar strip, or show it again. */
       extensionsSetHidden: (id: string, hidden: boolean) => Promise<ExtensionDetails[]>;
       extensionsSetSearchPages: (id: string, allowed: boolean) => Promise<ExtensionDetails[]>;
+      extensionsSetFileAccess: (id: string, allowed: boolean) => Promise<ExtensionDetails[]>;
       extensionsSetPermission: (id: string, permission: string, granted: boolean) => Promise<ExtensionDetails[]>;
       extensionsSetShortcut: (id: string, name: string, accelerator: string | null) => Promise<ExtensionShortcutResult>;
       extensionsResetShortcut: (id: string, name: string) => Promise<void>;
