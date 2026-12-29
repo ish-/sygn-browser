@@ -3,13 +3,24 @@
 What a browser window is made of, in the main process. The title bar strip and the colours of the strip and the page border: [title-bar.md](title-bar.md). Tabs: [tabs.md](tabs.md). The overlay: [overlay.md](overlay.md).
 
 Each window, created in `createWindow` in `src/main/main.ts`, has:
-- a frameless, transparent `BrowserWindow`;
+- a frameless `BrowserWindow`, not a `transparent` one ([below](#not-transparent));
 - one `uiView` `WebContentsView` with the `preload-ui` preload, which hosts the overlay renderer (`src/renderer`, component `App`);
 - one `WebContentsView` per tab, created lazily in `TabManager.initTabView`. A restored tab does not load until you switch to it (one kept awake does, behind the others). Only the tab in front, a tab waiting under it (`pendingShow`), tabs kept awake and tabs shared with an agent are visible; every other tab view is hidden with `setVisible(false)` (`TabManager.syncTabVisibility`), so its page reads `hidden`, draws no frames and runs throttled timers, as a background tab does in Chrome. A view covered by another is still `visible` to Chromium, with `requestAnimationFrame` at 60 fps. A webContents Chromium created (an adopted one, see [tabs.md](tabs.md#openers-and-popups)) never reads `hidden`, whatever its view does, even taken out of the window: those tabs keep rendering in the background.
 
 A window shows one `TabManager`, a space ([spaces.md](spaces.md)), and a space can leave its window (`detach`) and go into another (`attachTo`, with that window's overlay): its tab views move with their pages running, as a single tab does (see [tabs.md](tabs.md#moving-a-tab-to-another-window)). What a window does for the set it shows (resize and full screen, handing the keyboard back, the notices, the link hint, `close`/`closed`) is wired once per window in `TabManager.wireWindow`, and each handler asks the window for its set now (`windowSpace`). A detached set has no `mainWindow` or `uiView` (both `null`): its pages go on hidden, out of any window, a page it makes (a popup) loads there too, and it shows nothing; whatever needs the window returns early without it, and `syncTabVisibility` counts all its tabs out of sight, so they freeze and sleep as background tabs do, the active one too. Write new code that needs the window or the overlay so (the types make it). Extensions keep its tabs in the window they were last shown in until it is attached again. Tabs kept awake or shared with an agent are the exception: `detach` leaves their views in the window, visible, at the bottom of the z-order (`parkedIn`, `parkedSpaces`), so they run as in front, and the window's `updateBounds` resizes them too; `syncTabVisibility` of the detached set keeps that up as tabs stop being shared, and the window's `closed` lets them go. A `TabManager` is made detached (its constructor takes the `SpaceInfo`), and `main.ts` attaches it to a window (`createWindow`, `showSpace`).
 
 Closing the window destroys only its own webContents: a `WebContentsView`'s page, attached or not, keeps its renderer until closed (measured on Electron 45.8). So on `closed` `TabManager.closePages` closes the overlay's page and every tab's; before that each closed window left them running until quit, ~70 MB per page in the task manager. A named space is detached on `close` and its tabs put to sleep instead (`sleepAll`); `main.ts` closes the overlay's page itself on `closed`.
+
+## Not transparent
+
+The window must not get `transparent: true`: only the overlay and the other views over the page are transparent, and they need nothing of the window for it. Until December 2026 it had it, and trackpad gestures lagged slightly in a macOS Space with a Sygn window. GPU time of WindowServer (`accumulatedGPUTime` of its AGX client in the IORegistry) while the view was opened and closed by script, with one window over the whole work area, medians, M1, macOS 15.3.1, Electron 45.8.2:
+
+| | `transparent: true` | without |
+|---|---|---|
+| Mission Control (4 runs each) | 380 ms/s | 304 ms/s |
+| App Exposé (6 runs each) | 248 ms/s | 124 ms/s |
+
+In Mission Control a transparent window without a shadow (`hasShadow: false`) cost 308 ms/s, so the cost is that of a transparent window's shadow; why was not looked into. WindowServer's CPU time did not fall (App Exposé: 238 ms/s before, 309 after). Dropped frames and a real trackpad gesture were not measured. The rounded corners stay, and a page wholly covered by another Sygn window reads `hidden` either way; what changes to the eye is macOS's own light 1 pt edge around the window (seen in dark mode).
 
 ## Z-order and visibility
 

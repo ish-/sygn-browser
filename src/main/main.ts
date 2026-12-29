@@ -715,7 +715,7 @@ function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rect
     width: opts.bounds?.width || Math.floor(width * 0.8),
     height: opts.bounds?.height || Math.floor(height * 0.8),
     frame: false,
-    transparent: true,
+    // Not `transparent`: it loads macOS's WindowServer in Mission Control and App Exposé (docs/architecture/window.md).
     backgroundColor: '#333333',
     icon: APP_ICON, // Windows and Linux; macOS takes the Dock icon (whenReady)
     webPreferences: {
