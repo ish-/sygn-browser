@@ -40,6 +40,7 @@ switched to MIT (commit `62d7a6a` in samuelmaddock/electron-browser-shell).
 | `src/main/extensionUpdates.ts` | Updates: asks the Web Store's update server, offers newer versions on the page, installs one when asked or by the extension's Auto-update option. State in `userData/extension-updates.json`, packages in `userData/Extension Updates/`. See Updates below. |
 | `src/main/crx.ts` | CRX3 verification as Chrome does it (developer and Web Store signatures) and a zip reader that refuses paths outside the target folder. |
 | `src/main/extensionSiteAccess.ts` | Site access ("This Can Read and Change Site Data"): the saved choice (`userData/extension-site-access.json`), the default (a click for extensions that ask for every site), grants of a click until quit, site rules typed on the page, and the narrowed `manifest.json` each load gets (`prepareOnLoad`, `prepareManifest`), content scripts kept off search results pages included. See Site access and Search results pages below. |
+| `src/main/extensionAsk.ts` | Ask mode of site access: on the main-frame navigation of a window's active tab, a question for each extension in Ask mode that wants the page's site and may not read it (`promptToast.ts`); For a Day / Always grant it, Not Now keeps it quiet there until quit. See Site access below. |
 | `src/main/extensionPermissions.ts` | API permissions taken from an extension on the page and whether it may run on search results pages (`userData/extension-permissions.json`), left out of the `manifest.json` `prepareManifest` writes; `enforceLibraryPermissions` makes the library's router refuse `cookies`, `contextMenus`, `notifications` and `webNavigation` to an extension whose loaded manifest lacks them. See Permissions below. |
 | `src/main/extensionMenu.ts` | An extension's right-click menu (title bar icon, overlay row), which replaces the library's; changing site access from the menu or the page (reload of the extension, from the menu also of the page in front); the grant of a click on a restricted extension. |
 | `src/main/extensionVisibility.ts` | Extensions hidden from the title bar strip (`userData/extension-title-bar.json`): Hide from Title Bar in the menu, In title bar on the page. |
@@ -223,8 +224,9 @@ the update asks for do.
 
 A right click on an extension's icon in the title bar strip or on its row in the overlay shows its
 menu: its name (its homepage, else its Web Store page), its `chrome.contextMenus` items for the
-action, **This Can Read and Change Site Data** ▸ **When You Click the Extension** / **On
-&lt;site&gt;** / **On All Sites** / **Learn more about site access** (Chrome's help), **Hide from
+action, **This Can Read and Change Site Data** ▸ **When You Click the Extension** / **Ask When You
+Open a Site It Wants** / **On &lt;site&gt; for a Day** / **On &lt;site&gt;** / **On All Sites** /
+**Learn more about site access** (Chrome's help), **Hide from
 Title Bar** (**Show in Title Bar** for a hidden one), **Options**, **Manage Extension**. It replaces
 the library's menu (`BrowserActionAPI.activateContextMenu`): the strip sends `extensions:menu`
 instead of `browserAction.activate('contextmenu')`. Everything it sets is also set on
@@ -238,15 +240,32 @@ instead of `browserAction.activate('contextmenu')`. Everything it sets is also s
 - **The default**, with no choice made: an extension that asks for every site (a pattern of any
   host: `<all_urls>`, `*://*/*`, `https://*/*`…) reads a site only when clicked there; one that asks
   for some sites has them. The install prompt says so. A choice is saved in
-  `userData/extension-site-access.json`, `{ id: { all?, sites } }`; `all: true` keeps On All Sites
-  against the default.
+  `userData/extension-site-access.json`, `{ id: { all?, sites, days?, ask? } }`; `all: true` keeps
+  On All Sites against the default.
 - **The menu's choices** follow Chrome's `ExtensionContextMenuModel`: On All Sites lifts the
   restriction; On &lt;site&gt; adds the active tab's site (host without `www.`); When You Click
   takes away every rule and click grant that covers the page and restricts the extension. Sites
   allowed elsewhere stay. The checkmark: All Sites if unrestricted, the site if a rule covers it,
-  else When You Click. On &lt;site&gt; is greyed out where the extension asks for no access (another
-  site, `browser://`, `file:`). An extension that asks for no site shows **This Can't Read or Change
-  Site Data**, greyed out.
+  for a Day if a day grant does, else Ask or When You Click. On &lt;site&gt; (for a Day) is greyed
+  out where the extension asks for no access (another site, `browser://`, `file:`). An extension
+  that asks for no site shows **This Can't Read or Change Site Data**, greyed out.
+- **For a day** (Sygn's own): On &lt;site&gt; for a Day allows the site until this time tomorrow
+  (`days: { rule: ends }`, ms since the epoch), replacing a rule for the site, as On &lt;site&gt;
+  replaces a day grant. The notice says until when. A timer for the next end
+  (`scheduleExpiry`) drops the ended grants and loads their extensions again
+  (`onDayGrantsExpired` → `reloadExtension`); grants that ended while Sygn was closed are dropped
+  when the file is read, before anything loads. The page lists them under **For a day** with
+  their end and ×.
+- **Ask** (Sygn's own, `ask: true`): the extension keeps its sites and day grants, and when the
+  page in front of a window opens (main-frame `did-navigate` of the active tab) on a site it asks
+  for but may not read, a notice with buttons asks (`extensionAsk.ts`, `promptToast.ts`):
+  "&lt;extension&gt; wants to read and change &lt;site&gt;": **Not Now** / **Always** / **For a
+  Day**. Always and For a Day allow the site as the menu does (`grantFromPrompt`) and load the page
+  again, if it is still on that site. Not Now, or no answer in 20 s, keeps that extension quiet on
+  that site until quit (in memory). Questions wait in a queue per window, one shown at a time, at
+  the top right where notices show. Not asked: a tab opened in the background, even when it comes
+  to the front later; pages of a private window (no extensions there). The buttons take the mouse
+  only, no keys. When You Click turns Ask off; On All Sites makes it moot.
 - **How.** Electron 45 cannot withhold host permissions from a loaded extension (no API in
   `session.extensions`, no `activeTab` grant on a click; `Preferences` holds no `active_permissions`).
   So a restricted extension loads with a narrowed `manifest.json`: `host_permissions`, MV2 host
@@ -360,11 +379,12 @@ What the extension's menu sets is set here too, for extensions on or off:
   away (struck out) or gives it back, and the extension restarts if it is on (see Permissions below).
   A line under them says the extension may not work without one.
 - In **Details** (`src/renderer/components/SiteAccess`): **Site access** with Chrome's three choices
-  (When you click it / On specific sites / On all sites; noted when it is the default), **Asks for**
+  and Ask (When you click it / Ask when I open a site it wants / On specific sites / On all sites;
+  noted when it is the default; On specific sites from Ask keeps the sites and turns Ask off), **Asks for**
   (its host and content script patterns as published, "All sites" for any host), **Allowed sites**
   (each with ×, and a field that adds one: a site of any kind for an extension that asks for every
-  site, else one it asks for, refused with a message otherwise), **Until quit** (click grants, with
-  ×), **Optional sites** (`optional_host_permissions`, which Electron never grants). Picking On
+  site, else one it asks for, refused with a message otherwise), **For a day** (with their end and
+  ×), **Until quit** (click grants, with ×), **Optional sites** (`optional_host_permissions`, which Electron never grants). Picking On
   specific sites shows the field; the first site added makes it so. When you click it drops the
   allowed sites and the click grants, as Chrome's details page does.
 
@@ -437,6 +457,7 @@ Tested 2026-12-16 and 2026-12-17 on Electron 45.8.0, macOS, built app, isolated 
 | Shortcuts on the page (2026-12-29; `tests/e2e/extensionControls.test.ts`, a probe with `_execute_action` ⇧⌘9 and `probe` ⌥⇧P, macOS) | ✅ a click on `probe`'s keys and ⌃⌥J pressed (`sendInputEvent`) → the menu item bound to `Control+Alt+J`, the file `{ id: { probe: "Control+Alt+J" } }`. ⌘T refused as New Tab, ⌘C as Copy, ⇧J as needing a modifier. ⇧⌘9 moved from `_execute_action` (`tookFrom`), which then showed it struck through, taken by the probe; × left `probe` none (`null`) and the action got its keys back; ↺ gave back ⌥⇧P and emptied the file. Kept across a restart. Not tested: Windows/Linux, a real keypress from the keyboard, an extension's keys taken by a later Sygn hotkey |
 | Permissions taken away (2026-12-29; `tests/e2e/extensionControls.test.ts`, a probe asking for `storage`, `contextMenus`, `cookies`, macOS) | ✅ before: `storage.local` and `cookies.getAll` answered, `cookies.onChanged` came for a cookie set in the session, `notifications.getAll` (never asked for) answered `undefined`. Without `cookies`: `manifest.json` lost it, the published one kept in `manifest.sygn-original.json`, `extension-permissions.json` `{ id: { revoked: ["cookies"] } }`; `cookies.getAll` answered `undefined`, no `onChanged` for a new cookie. Without `storage`: `chrome.storage` undefined in the worker. Both given back: `manifest.json` equal to the published one, the kept copy gone, both APIs and `onChanged` back. Not tried: real extensions without a permission, `webNavigation` and `contextMenus` refused (same code path as `cookies`), an update while one is taken away, Windows/Linux |
 | Search results pages (2026-12-29; `tests/e2e/extensionControls.test.ts`, a probe with a content script on `*://www.google.com/*`, `www.google.com` mapped to the test server with `--host-resolver-rules`, plain HTTP, macOS) | ✅ by default its `exclude_globs` had the results globs, its other script on 127.0.0.1 none; the script ran on `www.google.com/p/about`, not on `/search?q=…`. Allowed: `manifest.json` equal to the published one, the kept copy gone, the script ran on `/search?q=…`; closed again, it did not. Not tried: real Google over HTTPS, the other engines, an extension with `<all_urls>` scripts, Windows/Linux |
+| Ask and day grants (2026-12-29; `tests/e2e/extensionControls.test.ts`, the probe asking for 127.0.0.1 and `www.google.com`, macOS) | ✅ Ask set on the page: `host_permissions: []`. A tab on 127.0.0.1 in front → the question "E2E Controls Probe wants to read and change 127.0.0.1"; For a Day (a synthetic click on its button) → a day grant ending 24 h later, the page loaded again and the content script ran, Ask kept. On google.com: Not Now → the question gone, none on the next google.com page. A grant written to end 5 s after the start: allowed at the start, then dropped and the manifest narrowed again, the file left with `{ sites: [], ask: true }`. Looked at in a capture: the question with its three buttons, the page's card. Not tried: the menu's new items (clicked), Always, the 20 s timeout, two extensions asking at once, Windows/Linux |
 | Raindrop.io 6.8.7 `rd` (same profile, not signed in to Raindrop) | ✅ `chrome.omnibox` present, its default suggestion "Search" shown; Enter from ⌘L on `browser://home` → `newForegroundTab`, Raindrop opened `app.raindrop.io/…/sygn%20test` (its login page here). Its suggestions (bookmarks found by its server) not seen: without an account its `onInputChanged` never calls `suggest` |
 | `action.setIcon` with `runtime.getURL()` paths (Web Scrobbler's state icons) | ❌ before `extensionIcons.ts`: `crx://extension-icon` answered 200 with 0 bytes, a broken image in the title bar that never changed; ✅ after: paths stored as `/icons/action_playing_*.png`, a 38 × 38 PNG served and drawn by the title bar strip |
 

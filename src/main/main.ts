@@ -10,6 +10,7 @@ import { HistoryManager } from './HistoryManager';
 import { setupExtensions, listExtensions, removeExtension, openPopupWindow, extensionsLibrary } from './extensions';
 import { setupExtensionCommands, extensionCommandsMenu, extensionKeys, setExtensionShortcut, resetExtensionShortcut } from './extensionCommands';
 import { setupExtensionInstallEvents } from './extensionInstallEvents';
+import { setupExtensionAsk } from './extensionAsk';
 import { setupExtensionIconPaths } from './extensionIcons';
 import {
   setupExtensionMenu, showExtensionMenu, ensureClickAccess, sendActionClick, clickExtensionAction, setSiteAccessModeFromPage,
@@ -1381,7 +1382,7 @@ ipcMain.handle('extensions:set-enabled', async (_event, id: unknown, enabled: un
 
 // Site access, as in the extension's menu (extensionMenu.ts, extensionSiteAccess.ts). Errors reach the page.
 ipcMain.handle('extensions:set-site-access', async (_event, id: unknown, mode: unknown) => {
-  if (isExtensionId(id) && (mode === 'click' || mode === 'all')) await setSiteAccessModeFromPage(id, mode);
+  if (isExtensionId(id) && (mode === 'click' || mode === 'ask' || mode === 'specific' || mode === 'all')) await setSiteAccessModeFromPage(id, mode);
   return listInstalledExtensions();
 });
 
@@ -1390,8 +1391,8 @@ ipcMain.handle('extensions:add-site', async (_event, id: unknown, input: unknown
   return listInstalledExtensions();
 });
 
-ipcMain.handle('extensions:remove-site', async (_event, id: unknown, rule: unknown, untilQuit: unknown) => {
-  if (isExtensionId(id) && typeof rule === 'string') await removeSiteFromPage(id, rule, untilQuit === true);
+ipcMain.handle('extensions:remove-site', async (_event, id: unknown, rule: unknown, kind: unknown) => {
+  if (isExtensionId(id) && typeof rule === 'string' && (kind === 'site' || kind === 'day' || kind === 'quit')) await removeSiteFromPage(id, rule, kind);
   return listInstalledExtensions();
 });
 
@@ -1819,6 +1820,8 @@ app.whenReady().then(async () => {
       getManager: (win) => windowManagers.get(win.id),
       library: extensionsLibrary,
     });
+    // Ask mode: a prompt when the page in front opens on a site an extension wants (extensionAsk.ts)
+    setupExtensionAsk({ tabOwner });
     // Rebuilds the menu now and whenever extensions load or unload
     setupExtensionCommands({
       getManager: (win) => windowManagers.get(win.id),

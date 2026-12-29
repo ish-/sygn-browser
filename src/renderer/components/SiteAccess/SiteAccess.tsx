@@ -5,22 +5,32 @@ import './SiteAccess.css';
 
 /*
  * An extension's site access on browser://extensions, as its menu in the title bar sets it
- * ("This Can Read and Change Site Data", src/main/extensionMenu.ts): Chrome's three choices, the
- * sites allowed, those a click gave it until quit, what it asks for. Rows of the card's Details
+ * ("This Can Read and Change Site Data", src/main/extensionMenu.ts): Chrome's three choices and
+ * Ask (a prompt when a page it wants opens, src/main/extensionAsk.ts), the sites allowed, those
+ * allowed for a day, those a click gave it until quit, what it asks for. Rows of the card's Details
  * list (<dt>/<dd>). Main side: src/main/extensionSiteAccess.ts.
  */
 
 type SiteAccessDetails = NonNullable<ExtensionDetails['siteAccess']>;
 
+/** "14:05" today, "tomorrow 14:05" after: when a day grant ends. */
+export function untilText(until: number): string {
+  const time = new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return new Date(until).toDateString() === new Date().toDateString() ? time : `tomorrow ${time}`;
+}
+
 /** One line for the card, always shown: where it may read and change pages now. */
 export function siteAccessSummary(access: SiteAccessDetails | null): string {
   if (!access) return '';
   const untilQuit = access.untilQuit.length ? ` · until quit: ${access.untilQuit.join(', ')}` : '';
+  const sites = [...access.allowed, ...access.forADay.map((d) => `${d.rule} (until ${untilText(d.until)})`)];
   switch (access.mode) {
     case 'all':
       return access.asksForAll ? 'Reads and changes all sites' : 'Reads and changes the sites it asks for';
     case 'specific':
-      return `Reads and changes ${access.allowed.join(', ')}; elsewhere when you click it${untilQuit}`;
+      return `Reads and changes ${sites.join(', ')}; elsewhere when you click it${untilQuit}`;
+    case 'ask':
+      return `${sites.length ? `Reads and changes ${sites.join(', ')}; ` : ''}asks when you open a site it wants${untilQuit}`;
     case 'click':
       return `Reads and changes sites when you click it${untilQuit}`;
   }
@@ -28,6 +38,7 @@ export function siteAccessSummary(access: SiteAccessDetails | null): string {
 
 const MODES = [
   { mode: 'click', label: 'When you click it' },
+  { mode: 'ask', label: 'Ask when I open a site it wants' },
   { mode: 'specific', label: 'On specific sites' },
   { mode: 'all', label: 'On all sites' },
 ] as const;
@@ -68,7 +79,8 @@ export function SiteAccess(props: { ext: ExtensionDetails; access: SiteAccessDet
   }
 
   const choose = (mode: (typeof MODES)[number]['mode']) => {
-    if (mode === 'specific') {
+    // From Ask with sites: they stay, Ask goes. With none: the field to add one.
+    if (mode === 'specific' && !(a().mode === 'ask' && (a().allowed.length > 0 || a().forADay.length > 0))) {
       setPicking(true);
       queueMicrotask(() => inputRef?.focus());
       return;
@@ -86,7 +98,7 @@ export function SiteAccess(props: { ext: ExtensionDetails; access: SiteAccessDet
     }
   };
 
-  const remove = (rule: string, untilQuit: boolean) => void run(() => window.browserAPI.extensionsRemoveSite(props.ext.id, rule, untilQuit));
+  const remove = (rule: string, kind: 'site' | 'day' | 'quit') => void run(() => window.browserAPI.extensionsRemoveSite(props.ext.id, rule, kind));
 
   return (
     <>
@@ -129,11 +141,14 @@ export function SiteAccess(props: { ext: ExtensionDetails; access: SiteAccessDet
         <dt>Allowed sites</dt>
         <dd class="--stack">
           <div class="SiteAccess__chips">
-            <For each={a().allowed} fallback={<span class="SiteAccess__note">None: only when you click it</span>}>
+            <For
+              each={a().allowed}
+              fallback={<span class="SiteAccess__note">{shownMode() === 'ask' ? 'None yet: Always in the prompt adds one' : 'None: only when you click it'}</span>}
+            >
               {(rule) => (
                 <span class="SiteAccess__chip --removable">
                   {rule}
-                  <button class="SiteAccess__remove" title={`Take away ${rule}`} disabled={busy()} onClick={() => remove(rule, false)}>
+                  <button class="SiteAccess__remove" title={`Take away ${rule}`} disabled={busy()} onClick={() => remove(rule, 'site')}>
                     <X size={11} />
                   </button>
                 </span>
@@ -179,6 +194,25 @@ export function SiteAccess(props: { ext: ExtensionDetails; access: SiteAccessDet
         </dd>
       </Show>
 
+      <Show when={a().forADay.length > 0}>
+        <dt>For a day</dt>
+        <dd>
+          <div class="SiteAccess__chips">
+            <For each={a().forADay}>
+              {(day) => (
+                <span class="SiteAccess__chip --removable" title="Allowed for a day, from its menu or the prompt">
+                  {day.rule}
+                  <span class="SiteAccess__until">until {untilText(day.until)}</span>
+                  <button class="SiteAccess__remove" title={`Take away ${day.rule}`} disabled={busy()} onClick={() => remove(day.rule, 'day')}>
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
+            </For>
+          </div>
+        </dd>
+      </Show>
+
       <Show when={a().untilQuit.length > 0}>
         <dt>Until quit</dt>
         <dd>
@@ -187,7 +221,7 @@ export function SiteAccess(props: { ext: ExtensionDetails; access: SiteAccessDet
               {(rule) => (
                 <span class="SiteAccess__chip --removable" title="Given by a click on the extension">
                   {rule}
-                  <button class="SiteAccess__remove" title={`Take away ${rule}`} disabled={busy()} onClick={() => remove(rule, true)}>
+                  <button class="SiteAccess__remove" title={`Take away ${rule}`} disabled={busy()} onClick={() => remove(rule, 'quit')}>
                     <X size={11} />
                   </button>
                 </span>

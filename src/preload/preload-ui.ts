@@ -234,11 +234,11 @@ contextBridge.exposeInMainWorld('browserAPI', {
   extensionsSetEnabled: (id: string, enabled: boolean): Promise<ExtensionDetails[]> =>
     ipcRenderer.invoke('extensions:set-enabled', id, enabled),
   extensionsUninstall: (id: string): Promise<ExtensionDetails[]> => ipcRenderer.invoke('extensions:uninstall', id),
-  extensionsSetSiteAccess: (id: string, mode: 'click' | 'all'): Promise<ExtensionDetails[]> =>
+  extensionsSetSiteAccess: (id: string, mode: 'click' | 'ask' | 'specific' | 'all'): Promise<ExtensionDetails[]> =>
     ipcRenderer.invoke('extensions:set-site-access', id, mode),
   extensionsAddSite: (id: string, site: string): Promise<ExtensionDetails[]> => ipcRenderer.invoke('extensions:add-site', id, site),
-  extensionsRemoveSite: (id: string, rule: string, untilQuit: boolean): Promise<ExtensionDetails[]> =>
-    ipcRenderer.invoke('extensions:remove-site', id, rule, untilQuit),
+  extensionsRemoveSite: (id: string, rule: string, kind: 'site' | 'day' | 'quit'): Promise<ExtensionDetails[]> =>
+    ipcRenderer.invoke('extensions:remove-site', id, rule, kind),
   extensionsSetHidden: (id: string, hidden: boolean): Promise<ExtensionDetails[]> => ipcRenderer.invoke('extensions:set-hidden', id, hidden),
   extensionsSetSearchPages: (id: string, allowed: boolean): Promise<ExtensionDetails[]> => ipcRenderer.invoke('extensions:set-search-pages', id, allowed),
   extensionsSetPermission: (id: string, permission: string, granted: boolean): Promise<ExtensionDetails[]> =>
@@ -491,11 +491,11 @@ declare global {
        * Site access as in the extension's menu (src/main/extensionSiteAccess.ts): when you click it
        * (no allowed sites) or on all sites. Restarts the extension if it is on.
        */
-      extensionsSetSiteAccess: (id: string, mode: 'click' | 'all') => Promise<ExtensionDetails[]>;
+      extensionsSetSiteAccess: (id: string, mode: 'click' | 'ask' | 'specific' | 'all') => Promise<ExtensionDetails[]>;
       /** Allow a site: example.com, *.example.com or a URL; rejects with what is wrong with it. */
       extensionsAddSite: (id: string, site: string) => Promise<ExtensionDetails[]>;
       /** Take away an allowed site, or (`untilQuit`) one a click gave it. */
-      extensionsRemoveSite: (id: string, rule: string, untilQuit: boolean) => Promise<ExtensionDetails[]>;
+      extensionsRemoveSite: (id: string, rule: string, kind: 'site' | 'day' | 'quit') => Promise<ExtensionDetails[]>;
       /** Leave its icon out of the title bar strip, or show it again. */
       extensionsSetHidden: (id: string, hidden: boolean) => Promise<ExtensionDetails[]>;
       extensionsSetSearchPages: (id: string, allowed: boolean) => Promise<ExtensionDetails[]>;

@@ -1,8 +1,8 @@
 import { BrowserWindow, Menu, MenuItem, session, type BaseWindow, type MenuItemConstructorOptions } from 'electron';
 import { localizer } from './extensionLocale';
 import {
-  addSiteRule, asksForSites, asksForUrl, grantUntilQuit, hasAccess, originalManifest, removeSiteRule, restoreSiteAccess,
-  setSiteAccess, setSiteAccessMode, siteAccess, siteOf, snapshotSiteAccess, type SiteAccess,
+  addSiteRule, asksForSites, asksForUrl, dayGrantEnd, grantUntilQuit, hasAccess, onDayGrantsExpired, originalManifest, removeSiteRule,
+  restoreSiteAccess, setSiteAccess, setSiteAccessMode, siteAccess, siteOf, snapshotSiteAccess, type SiteAccess,
 } from './extensionSiteAccess';
 import { isExtensionHidden, setExtensionHidden } from './extensionVisibility';
 import { apiPermissions, restorePermissions, revokedPermissions, setPermissionRevoked, setSearchPagesAllowed, snapshotPermissions } from './extensionPermissions';
@@ -58,6 +58,16 @@ const granting = new Map<string, Promise<boolean>>();
 
 export function setupExtensionMenu(h: ExtensionMenuHost) {
   host = h;
+  // A site allowed for a day: the extension loads again without it when the day is over
+  onDayGrantsExpired((ids) => {
+    for (const id of ids) {
+      if (!loaded(id)) {
+        notifyExtensionsChanged();
+        continue;
+      }
+      reloadExtension(id).catch((err) => console.error(`[Extensions] ${id}: a day grant ended, but it did not load again:`, err));
+    }
+  });
 }
 
 function loaded(id: string) {
@@ -142,19 +152,52 @@ async function changeForPage(win: BrowserWindow, id: string, change: (url: strin
   }
 }
 
+/** "Today at 14:05" / "tomorrow at 14:05": when a day grant ends. */
+function endText(until: number): string {
+  const time = new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `${new Date(until).toDateString() === new Date().toDateString() ? 'today' : 'tomorrow'} at ${time}`;
+}
+
+/** The notice after a site access choice for `url`'s site. */
+function accessText(ext: Electron.Extension, access: SiteAccess, url: string | undefined): string {
+  const name = displayName(ext);
+  const site = siteOf(url);
+  const until = dayGrantEnd(ext.id, url);
+  switch (access) {
+    case 'all': return `${name} can read and change all sites`;
+    case 'site': return `${name} can read and change ${site}`;
+    case 'day': return `${name} can read and change ${site} until ${until ? endText(until) : 'tomorrow'}`;
+    case 'ask': return `${name} asks when you open a site it wants`;
+    case 'click': return `${name} can read and change ${site ?? 'a site'} when you click it`;
+  }
+}
+
 async function chooseSiteAccess(win: BrowserWindow, id: string, access: SiteAccess) {
   const ext = loaded(id);
   const manager = host?.getManager(win);
   if (!ext || !manager) return;
-  const site = siteOf(manager.activeTabInfo()?.url);
-  const reloaded = await changeForPage(win, id, (url, manifest) => setSiteAccess(id, access, url, manifest));
+  const url = manager.activeTabInfo()?.url;
+  const reloaded = await changeForPage(win, id, (pageUrl, manifest) => setSiteAccess(id, access, pageUrl, manifest));
   if (reloaded === null) return;
-  const name = displayName(ext);
-  const text =
-    access === 'all' ? `${name} can read and change all sites`
-    : access === 'site' ? `${name} can read and change ${site}`
-    : `${name} can read and change ${site ?? 'a site'} when you click it`;
-  manager.showToast(text, reloaded ? 'The extension restarted to apply this' : undefined);
+  manager.showToast(accessText(ext, access, url), reloaded ? 'The extension restarted to apply this' : undefined);
+}
+
+/**
+ * The answer to Ask's prompt (extensionAsk.ts) about the page `wc` opened: its site for a day or for
+ * good. The page loads again, if it is still on that site, so the extension's content scripts run.
+ */
+export async function grantFromPrompt(win: BrowserWindow, wc: Electron.WebContents, id: string, url: string, access: 'day' | 'site') {
+  const ext = loaded(id);
+  const manager = host?.getManager(win);
+  if (!ext || !manager) return;
+  const manifest = publishedManifest(ext);
+  try {
+    const reloaded = await changeSiteAccess(id, () => setSiteAccess(id, access, url, manifest));
+    if (reloaded && !wc.isDestroyed() && siteOf(wc.getURL()) === siteOf(url)) wc.reload();
+    manager.showToast(accessText(ext, access, url), reloaded ? 'The extension restarted to apply this' : undefined);
+  } catch (err) {
+    manager.showToast(`${displayName(ext)}: site access not changed`, errorText(err));
+  }
 }
 
 /**
@@ -209,10 +252,10 @@ function installed(id: string): { manifest: any; name: string } {
   return { manifest, name: localizer(dir, manifest)(manifest.name ?? id) || id };
 }
 
-/** When you click it, or on all sites. On specific sites is adding a site. */
-export async function setSiteAccessModeFromPage(id: string, mode: 'click' | 'all') {
-  installed(id);
-  await changeSiteAccess(id, () => setSiteAccessMode(id, mode));
+/** When you click it, Ask, on specific sites (Ask off; with none yet, the page adds one) or on all sites. */
+export async function setSiteAccessModeFromPage(id: string, mode: 'click' | 'ask' | 'specific' | 'all') {
+  const { manifest } = installed(id);
+  await changeSiteAccess(id, () => setSiteAccessMode(id, mode, manifest));
 }
 
 /** Allow a site as typed (example.com, *.example.com, a URL); throws with what is wrong with it. */
@@ -225,10 +268,10 @@ export async function addSiteFromPage(id: string, input: string) {
   return rule;
 }
 
-/** Take away an allowed site, or one a click gave it until quit. */
-export async function removeSiteFromPage(id: string, rule: string, untilQuit: boolean) {
+/** Take away an allowed site, one allowed for a day, or one a click gave it until quit. */
+export async function removeSiteFromPage(id: string, rule: string, kind: 'site' | 'day' | 'quit') {
   const { manifest } = installed(id);
-  await changeSiteAccess(id, () => removeSiteRule(id, rule, untilQuit, manifest));
+  await changeSiteAccess(id, () => removeSiteRule(id, rule, kind, manifest));
 }
 
 /** Take an API permission it declares away (extensionPermissions.ts), or give it back. */
@@ -259,6 +302,14 @@ function siteAccessItem(win: BrowserWindow, ext: Electron.Extension, url: string
     label: 'This Can Read and Change Site Data',
     submenu: [
       { label: 'When You Click the Extension', type: 'checkbox', checked: current === 'click', click: choose('click') },
+      { label: 'Ask When You Open a Site It Wants', type: 'checkbox', checked: current === 'ask', click: choose('ask') },
+      {
+        label: `On ${site ?? 'This Site'} for a Day`,
+        type: 'checkbox',
+        checked: current === 'day',
+        enabled: asksForUrl(manifest, url),
+        click: choose('day'),
+      },
       {
         label: `On ${site ?? 'This Site'}`,
         type: 'checkbox',

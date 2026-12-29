@@ -18,19 +18,25 @@ import { writeFileAtomic } from './writeFileAtomic';
  * session.extensions.loadExtension, so every load (startup, an install from the Web Store, turning
  * it on, an update) gets its manifest first, and no extension runs a moment with more.
  *
- * Saved in extension-site-access.json: `{ id: { all?, sites } }`, the user's choice. Without one,
- * an extension that asks for every site (`<all_urls>`, `*://*\/*`…) waits for a click, and one
- * that asks for some sites has them. Sites are rules: `example.com` (with its `www.`) or
- * `*.example.com` (with every subdomain). Sites granted by a click last until quit (`temporary`).
+ * Saved in extension-site-access.json: `{ id: { all?, sites, days?, ask? } }`, the user's choice.
+ * Without one, an extension that asks for every site (`<all_urls>`, `*://*\/*`…) waits for a click,
+ * and one that asks for some sites has them. Sites are rules: `example.com` (with its `www.`) or
+ * `*.example.com` (with every subdomain). Sites granted by a click last until quit (`temporary`);
+ * sites allowed for a day (`days`) until their time, when the extension is loaded again without
+ * them (onDayGrantsExpired). In Ask mode (`ask`) opening a page of a site it asks for but may not
+ * read asks the user (extensionAsk.ts).
  */
 
 /** The published manifest, beside the narrowed manifest.json. No leading `_`: Chromium reserves those names. */
 export const ORIGINAL_MANIFEST = 'manifest.sygn-original.json';
 
-/** What the extension's menu shows checked for a page. */
-export type SiteAccess = 'click' | 'site' | 'all';
-/** What browser://extensions shows: Chrome's three choices. */
-export type SiteAccessMode = 'click' | 'specific' | 'all';
+/** What the extension's menu shows checked for a page: no access (when you click it, or asking), for a day, the site, all sites. */
+export type SiteAccess = 'click' | 'ask' | 'day' | 'site' | 'all';
+/** What browser://extensions shows: Chrome's three choices, and Ask. */
+export type SiteAccessMode = 'click' | 'ask' | 'specific' | 'all';
+
+/** How long "for a day" lasts. */
+export const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Everything browser://extensions shows about an extension's sites. */
 export interface SiteAccessDetails {
@@ -45,6 +51,8 @@ export interface SiteAccessDetails {
   allowed: string[];
   /** Sites a click gave it until quit. */
   untilQuit: string[];
+  /** Sites allowed for a day, and when that ends (ms since the epoch). */
+  forADay: { rule: string; until: number }[];
   /** `optional_host_permissions`: Electron never grants these (docs/EXTENSIONS.md, chrome.permissions). */
   optional: string[];
 }
@@ -54,6 +62,10 @@ interface Entry {
   all?: true;
   /** Rules of the sites it may read and change besides clicks. */
   sites: string[];
+  /** Rules allowed for a day: rule → when that ends (ms since the epoch). */
+  days?: Record<string, number>;
+  /** Ask mode: opening a page it asks for but may not read asks the user (extensionAsk.ts). */
+  ask?: true;
 }
 
 let store: Record<string, Entry> | null = null;
@@ -67,17 +79,72 @@ function entries(): Record<string, Entry> {
   if (store) return store;
   const saved = readJson(storeFile());
   store = {};
+  const now = Date.now();
   if (saved && typeof saved === 'object') {
-    for (const [id, entry] of Object.entries(saved as Record<string, { all?: unknown; sites?: unknown }>)) {
+    for (const [id, entry] of Object.entries(saved as Record<string, { all?: unknown; sites?: unknown; days?: unknown; ask?: unknown }>)) {
       const sites = Array.isArray(entry?.sites) ? entry.sites.filter((s): s is string => typeof s === 'string') : [];
-      store[id] = entry?.all === true ? { all: true, sites } : { sites };
+      if (entry?.all === true) {
+        store[id] = { all: true, sites };
+        continue;
+      }
+      const kept: Entry = { sites };
+      // Grants that ended while Sygn was closed are gone before anything loads
+      const days = Object.entries(entry?.days && typeof entry.days === 'object' ? entry.days : {}).filter(
+        (pair): pair is [string, number] => typeof pair[1] === 'number' && pair[1] > now,
+      );
+      if (days.length > 0) kept.days = Object.fromEntries(days);
+      if (entry?.ask === true) kept.ask = true;
+      store[id] = kept;
     }
   }
+  scheduleExpiry();
   return store;
 }
 
 function save() {
   writeFileAtomic(storeFile(), JSON.stringify(entries(), null, 2));
+  scheduleExpiry();
+}
+
+/* ────── Sites for a day ────── */
+
+let expiryTimer: NodeJS.Timeout | undefined;
+let dayGrantsExpired: (ids: string[]) => void = () => {};
+
+/** `onExpired` gets the extensions whose day grants just ended, to load them again without them. */
+export function onDayGrantsExpired(onExpired: (ids: string[]) => void) {
+  dayGrantsExpired = onExpired;
+  entries();
+}
+
+/** The rules allowed for a day that have not ended. */
+function dayRules(entry: Entry | undefined): string[] {
+  const now = Date.now();
+  return Object.entries(entry?.days ?? {}).filter(([, until]) => until > now).map(([rule]) => rule);
+}
+
+/** A timer for the next day grant to end; then it is dropped, and its extension loaded again. */
+function scheduleExpiry() {
+  clearTimeout(expiryTimer);
+  const ends = Object.values(store ?? {}).flatMap((entry) => Object.values(entry.days ?? {}));
+  if (ends.length === 0) return;
+  // A timer cannot wait longer than 2^31 - 1 ms; it then just looks again.
+  const wait = Math.min(Math.max(0, Math.min(...ends) - Date.now()) + 50, 2 ** 31 - 1);
+  expiryTimer = setTimeout(() => {
+    const now = Date.now();
+    const ids: string[] = [];
+    for (const [id, entry] of Object.entries(entries())) {
+      if (!entry.days) continue;
+      const left = Object.entries(entry.days).filter(([, until]) => until > now);
+      if (left.length === Object.keys(entry.days).length) continue;
+      if (left.length > 0) entry.days = Object.fromEntries(left);
+      else delete entry.days;
+      ids.push(id);
+    }
+    save();
+    if (ids.length > 0) dayGrantsExpired(ids);
+  }, wait);
+  expiryTimer.unref?.();
 }
 
 /* ────── Sites and rules ────── */
@@ -354,17 +421,23 @@ export function originalManifest(dir: string): any {
 /* ────── State ────── */
 
 /** The saved choice, or the default for this manifest. */
-function accessOf(id: string, manifest: any): { all: boolean; sites: string[]; byDefault: boolean } {
+function accessOf(id: string, manifest: any): { all: boolean; sites: string[]; days: string[]; ask: boolean; byDefault: boolean } {
   const entry = entries()[id];
-  if (entry) return { all: entry.all === true, sites: entry.sites, byDefault: false };
-  return { all: !asksForAllSites(manifest), sites: [], byDefault: true };
+  if (entry) return { all: entry.all === true, sites: entry.sites, days: dayRules(entry), ask: entry.ask === true, byDefault: false };
+  return { all: !asksForAllSites(manifest), sites: [], days: [], ask: false, byDefault: true };
 }
 
-/** Rules of the sites it may read and change now, click grants included, or null for all it asks for. */
+/** Rules of the sites it may read and change now, day and click grants included, or null for all it asks for. */
 function allowedRules(id: string, manifest: any): string[] | null {
   const access = accessOf(id, manifest);
   if (access.all) return null;
-  return [...new Set([...access.sites, ...(temporary.get(id) ?? [])])];
+  return [...new Set([...access.sites, ...access.days, ...(temporary.get(id) ?? [])])];
+}
+
+/** In Ask mode: opening a page it asks for but may not read asks the user (extensionAsk.ts). */
+export function asksWhenOpened(id: string): boolean {
+  const entry = entries()[id];
+  return entry?.ask === true && entry.all !== true;
 }
 
 /**
@@ -416,11 +489,20 @@ export function prepareOnLoad(extensions: Electron.Extensions, extensionsDir: st
   };
 }
 
-/** What the menu shows checked for this page. A site granted by a click counts as "when you click". */
+/** What the menu shows checked for this page. A site granted by a click counts as none ("when you click", or Ask). */
 export function siteAccess(id: string, url: string | undefined, manifest: any): SiteAccess {
   const access = accessOf(id, manifest);
   if (access.all) return 'all';
-  return access.sites.some((rule) => ruleMatchesUrl(rule, url)) ? 'site' : 'click';
+  if (access.sites.some((rule) => ruleMatchesUrl(rule, url))) return 'site';
+  if (access.days.some((rule) => ruleMatchesUrl(rule, url))) return 'day';
+  return access.ask ? 'ask' : 'click';
+}
+
+/** When the day grant that covers this page ends, if one does. */
+export function dayGrantEnd(id: string, url: string | undefined): number | undefined {
+  const days = entries()[id]?.days ?? {};
+  const ends = Object.entries(days).filter(([rule, until]) => until > Date.now() && ruleMatchesUrl(rule, url)).map(([, until]) => until);
+  return ends.length > 0 ? Math.max(...ends) : undefined;
 }
 
 /** Whether the extension may read and change this page now, click grants included. */
@@ -435,7 +517,7 @@ export type SiteAccessSnapshot = { entry?: Entry; temporary?: string[] };
 export function snapshotSiteAccess(id: string): SiteAccessSnapshot {
   const entry = entries()[id];
   return {
-    entry: entry && { ...entry, sites: [...entry.sites] },
+    entry: structuredClone(entry),
     temporary: temporary.has(id) ? [...temporary.get(id)!] : undefined,
   };
 }
@@ -448,18 +530,34 @@ export function restoreSiteAccess(id: string, snapshot: SiteAccessSnapshot) {
   save();
 }
 
-/** The entry to change: restricted, with the sites it has now (none when it had all). */
+/** The entry to change: restricted, with the sites, day grants and Ask it has now (none when it had all). */
 function restricted(id: string, manifest: any): Entry {
   const access = accessOf(id, manifest);
+  const old = entries()[id];
   const entry: Entry = { sites: access.all ? [] : [...access.sites] };
+  if (!access.all && old?.days) entry.days = { ...old.days };
+  if (!access.all && access.ask) entry.ask = true;
   entries()[id] = entry;
   return entry;
 }
 
+function dropDayRulesFor(entry: Entry, url: string | undefined) {
+  for (const rule of Object.keys(entry.days ?? {})) if (ruleMatchesUrl(rule, url)) delete entry.days![rule];
+  if (entry.days && Object.keys(entry.days).length === 0) delete entry.days;
+}
+
+/** Take every rule, day grant and click grant that covers the page away. */
+function dropRulesFor(id: string, entry: Entry, url: string | undefined) {
+  entry.sites = entry.sites.filter((rule) => !ruleMatchesUrl(rule, url));
+  dropDayRulesFor(entry, url);
+  for (const rule of temporary.get(id) ?? []) if (ruleMatchesUrl(rule, url)) temporary.get(id)!.delete(rule);
+}
+
 /**
- * The menu's choice for the page in front, as Chrome's ExtensionContextMenuModel: on all sites
- * lifts the restriction; on the site adds the page's site; when you click takes away every rule
- * and click grant that covers the page. Other sites stay.
+ * The menu's choice for a page, as Chrome's ExtensionContextMenuModel: on all sites lifts the
+ * restriction; on the site adds the page's site, for good or for a day (each replacing the other);
+ * when you click and Ask take away every rule and grant that covers the page, and set the mode.
+ * Other sites stay.
  */
 export function setSiteAccess(id: string, access: SiteAccess, url: string | undefined, manifest: any) {
   const site = siteOf(url);
@@ -468,19 +566,31 @@ export function setSiteAccess(id: string, access: SiteAccess, url: string | unde
     temporary.delete(id);
   } else {
     const entry = restricted(id, manifest);
-    if (site && access === 'site' && !entry.sites.some((rule) => ruleMatchesUrl(rule, url))) entry.sites.push(site);
-    if (access === 'click') {
-      entry.sites = entry.sites.filter((rule) => !ruleMatchesUrl(rule, url));
-      for (const rule of temporary.get(id) ?? []) if (ruleMatchesUrl(rule, url)) temporary.get(id)!.delete(rule);
-    }
+    const covered = entry.sites.some((rule) => ruleMatchesUrl(rule, url));
+    // A rule that covers the page already (*.example.com) stays as it is
+    if (access === 'site' && covered) dropDayRulesFor(entry, url);
+    else dropRulesFor(id, entry, url);
+    if (site && access === 'site' && !covered) entry.sites.push(site);
+    if (site && access === 'day') entry.days = { ...entry.days, [site]: Date.now() + DAY_MS };
+    if (access === 'ask') entry.ask = true;
+    if (access === 'click') delete entry.ask;
   }
   save();
 }
 
-/** browser://extensions: when you click it (no sites, no click grants) or on all sites. */
-export function setSiteAccessMode(id: string, mode: 'click' | 'all') {
-  entries()[id] = mode === 'all' ? { all: true, sites: [] } : { sites: [] };
-  temporary.delete(id);
+/**
+ * browser://extensions: when you click it (no sites, no grants), Ask (its sites and grants kept),
+ * on specific sites (Ask off, its sites kept) or on all sites.
+ */
+export function setSiteAccessMode(id: string, mode: 'click' | 'ask' | 'specific' | 'all', manifest: any) {
+  if (mode === 'all' || mode === 'click') {
+    entries()[id] = mode === 'all' ? { all: true, sites: [] } : { sites: [] };
+    temporary.delete(id);
+  } else {
+    const entry = restricted(id, manifest);
+    if (mode === 'ask') entry.ask = true;
+    else delete entry.ask;
+  }
   save();
 }
 
@@ -494,12 +604,16 @@ export function addSiteRule(id: string, input: string, manifest: any, name: stri
   return rule;
 }
 
-/** browser://extensions: take away an allowed site, or a site a click gave it until quit. */
-export function removeSiteRule(id: string, rule: string, untilQuit: boolean, manifest: any) {
-  if (untilQuit) temporary.get(id)?.delete(rule);
+/** browser://extensions: take away an allowed site, one allowed for a day, or one a click gave it until quit. */
+export function removeSiteRule(id: string, rule: string, kind: 'site' | 'day' | 'quit', manifest: any) {
+  if (kind === 'quit') temporary.get(id)?.delete(rule);
   else {
     const entry = restricted(id, manifest);
-    entry.sites = entry.sites.filter((r) => r !== rule);
+    if (kind === 'site') entry.sites = entry.sites.filter((r) => r !== rule);
+    else if (entry.days) {
+      delete entry.days[rule];
+      if (Object.keys(entry.days).length === 0) delete entry.days;
+    }
   }
   save();
 }
@@ -517,13 +631,15 @@ export function grantUntilQuit(id: string, url: string | undefined, manifest: an
 export function siteAccessDetails(id: string, manifest: any): SiteAccessDetails | null {
   if (!manifest || !asksForSites(manifest)) return null;
   const access = accessOf(id, manifest);
+  const days = entries()[id]?.days ?? {};
   return {
-    mode: access.all ? 'all' : access.sites.length > 0 ? 'specific' : 'click',
+    mode: access.all ? 'all' : access.ask ? 'ask' : access.sites.length > 0 || access.days.length > 0 ? 'specific' : 'click',
     byDefault: access.byDefault,
     asksForAll: asksForAllSites(manifest),
     asks: declaredSitePatterns(manifest),
     allowed: access.all ? [] : [...access.sites],
     untilQuit: access.all ? [] : [...(temporary.get(id) ?? [])],
+    forADay: access.days.map((rule) => ({ rule, until: days[rule] })),
     optional: optionalSitePatterns(manifest),
   };
 }

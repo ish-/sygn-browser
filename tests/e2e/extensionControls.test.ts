@@ -282,3 +282,58 @@ test('Search results pages: closed to content scripts by default, allowed on the
   assert.equal(await state(), 'closed');
   assert.equal(await scriptRan(google('/search?q=closed')), false);
 });
+
+/** The question of window 0 (promptToast.ts): its text while it shows, else null. */
+const promptText = () => app.eval(async (ctx) => {
+  const view = ctx.win(0).contentView.children.find((v: any) => v.webContents?.getURL().includes('setPrompt')) as any;
+  if (!view) return null;
+  return view.webContents.executeJavaScript(`document.getElementById('box').classList.contains('shown') ? document.getElementById('text').textContent : null`);
+});
+const answerPrompt = (choice: string) => app.eval((ctx, choice) => {
+  const view = ctx.win(0).contentView.children.find((v: any) => v.webContents?.getURL().includes('setPrompt')) as any;
+  return view.webContents.executeJavaScript(`document.querySelector('[data-choice="${choice}"]').click()`);
+}, choice);
+
+test('Ask: a page it wants asks; For a Day allows the site until the day ends, Not Now keeps it quiet there until quit', async () => {
+  let page = await extensionsPage();
+  const access = () => app.inTab(page, (id) => (window as any).browserAPI.extensionsInstalled().then((list: any[]) => list.find((e) => e.id === id).siteAccess), probe.id);
+  const google = (p: string) => server.url(p).replace('127.0.0.1', 'www.google.com');
+  await app.inTab(page, (id) => (window as any).browserAPI.extensionsSetSiteAccess(id, 'ask'), probe.id);
+  assert.equal((await access()).mode, 'ask');
+  assert.deepEqual(readJson(path.join(probeDir(), 'manifest.json')).host_permissions, []);
+
+  // For a Day: the site until this time tomorrow, and the page loads again with the script
+  const t = await app.openTab(server.url('/p/ask'));
+  await app.poll(async () => (await promptText()) === `${NAME} wants to read and change 127.0.0.1`, { what: 'the question' });
+  await answerPrompt('day');
+  await app.poll(async () => (await access()).forADay.length === 1, { what: 'the day grant' });
+  const [day] = (await access()).forADay;
+  assert.equal(day.rule, '127.0.0.1');
+  assert.ok(Math.abs(day.until - (Date.now() + 24 * 3600 * 1000)) < 60_000, `ends in a day: ${new Date(day.until)}`);
+  await app.poll(() => app.inTab(t, () => document.documentElement.dataset.e2eControls === 'ran'), { what: 'the script after the page loaded again' });
+  assert.equal((await access()).mode, 'ask', 'Ask stays');
+
+  // Not Now: quiet on that site until quit
+  await app.openTab(google('/p/ask'));
+  await app.poll(async () => (await promptText()) === `${NAME} wants to read and change google.com`, { what: 'the question on google.com' });
+  await answerPrompt('no');
+  await app.poll(async () => (await promptText()) === null, { what: 'the question gone' });
+  await app.openTab(google('/p/ask-again'));
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(await promptText(), null, 'no question again after Not Now');
+
+  // The day ends: the grant goes and the extension loads again without the site
+  await app.quit();
+  const file = path.join(profile, 'extension-site-access.json');
+  const saved = readJson(file);
+  saved[probe.id].days['127.0.0.1'] = Date.now() + 5000;
+  fs.writeFileSync(file, JSON.stringify(saved));
+  app = await launch({ profile, args: LAUNCH_ARGS });
+  home = (await app.state()).openOrder[0];
+  assert.ok(readJson(path.join(probeDir(), 'manifest.json')).host_permissions.includes('http://127.0.0.1/*'), 'still allowed at the start');
+  await app.poll(() => !readJson(path.join(probeDir(), 'manifest.json')).host_permissions.includes('http://127.0.0.1/*'), { what: 'the day grant ending', timeout: 15000 });
+  assert.deepEqual(readJson(file)[probe.id], { sites: [], ask: true });
+
+  page = await extensionsPage();
+  await app.inTab(page, (id) => (window as any).browserAPI.extensionsSetSiteAccess(id, 'all'), probe.id);
+});
