@@ -151,7 +151,7 @@ describe('a private window', () => {
     }
   });
 
-  test('shows no other space, its tabs move only between the windows of its session, and agents get none', async () => {
+  test('shows no other space, its tabs move only between the windows of its session, and agents get them', async () => {
     const app = await start();
     const normal = await app.openTab(server.url('/page'));
     const w = await newPrivateWindow(app);
@@ -185,7 +185,7 @@ describe('a private window', () => {
     assert.equal(await inTab(app, w, priv, () => document.cookie), 'kept=1');
 
     await app.eval((ctx, w) => ctx.hotkey('agent.shareTab', w), w);
-    await app.waitForToast('not shared with agents', w);
+    await app.waitForToast('Tab shared with agents', w);
 
     // The title bar says it, and shows no extension icons
     const strip = await app.waitFor((ctx, w) => ctx.win(w).webContents.executeJavaScript(`(() => {

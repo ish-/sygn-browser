@@ -274,6 +274,25 @@ describe('the user\'s controls', () => {
     app.assertNoUncaught();
   });
 
+  test('a private window\'s tab is shared too, with that window\'s cookies', async () => {
+    const mine = await app.openTab(server.url('/p/mine'));
+    await app.eval((ctx, id) => ctx.inPage(ctx.wc(id)!, () => { document.cookie = 'who=profile'; }), mine);
+    await app.command('window.newPrivate');
+    await app.waitFor((ctx) => ctx.windows().length === 2 && ctx.activeId(1) !== null && ctx.mgr(1).isPrivate, { what: 'the private window' });
+    const tab = await app.eval((ctx, url) => ctx.mgr(1).openTab(url), server.url('/p/private'));
+    await app.waitFor((ctx, tab) => !ctx.wc(tab, 1)!.isLoading(), { what: 'the page' }, tab);
+    await app.eval((ctx, id) => ctx.inPage(ctx.wc(id, 1)!, () => { document.cookie = 'who=private'; }), tab);
+    const tabId = await app.eval((ctx, tab) => ctx.wc(tab, 1)!.id, tab);
+    await app.command('agent.shareTab', 1);
+    assert.match(await agent.ok('list_tabs'), new RegExp(`tabId ${tabId}`));
+    assert.equal(await agent.ok('evaluate', { tabId, expression: 'document.cookie' }), 'who=private');
+
+    await app.eval((ctx) => ctx.win(1).close());
+    await app.waitFor((ctx) => ctx.windows().length === 1, { what: 'the window to close' });
+    assert.match(await agent.ok('list_tabs'), /No tab is shared with you yet/);
+    app.assertNoUncaught();
+  });
+
   test('browser:// pages are never shared', async () => {
     await app.command('view.settings');
     await app.waitFor((ctx) => ctx.activeWc()?.getURL().includes('settings'), { what: 'browser://settings in front' });

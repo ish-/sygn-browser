@@ -25,7 +25,7 @@ Nothing is shared at first. A tab becomes shared in one of two ways:
 1. **You share it.** Cmd+Shift+A (File → Share Tab with Agent / Stop Sharing, or the command palette) shares the tab in front with the site it is on. Pressing it again stops sharing. Share with Agents / Stop Sharing with Agents in a tab's right-click menu in the Cmd+P switcher does the same for that tab, in front or not.
 2. **The agent asks, you allow.** `open_tab` shows a prompt with the URL, and the agent waits for your answer. Deny is the default button, so pressing Enter while you type elsewhere does not allow anything.
 
-Tabs of a private window are never shared, and `open_tab` never opens one there ([private-windows.md](architecture/private-windows.md)).
+Tabs of a private window are shared as any, with that window's cookies and logins (tested). `open_tab` opens in the window in front, a private one too, and with no window focused in one that is not private (not tested; [private-windows.md](architecture/private-windows.md#agents)).
 
 Access is per tab and per site. If a shared tab moves to another site (a link, a redirect, or you typing an address), it is **paused**: the agent sees its URL and nothing else. The agent can ask for that site with `request_access`, or you can press Cmd+Shift+A in the tab. A `navigate` to a site the tab is not yet allowed on asks first as well.
 

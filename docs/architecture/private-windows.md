@@ -34,6 +34,9 @@ A private window shows a private space: a `TabManager` whose `SpaceInfo.private`
 - **Permissions:** each private session's decisions (`PrivateScope` in `sitePermissions.ts`) are kept in memory and forgotten with it. The prompt has no "Remember". A block remembered in the profile holds in a private window, and an Allow asks again (tested). This follows Chrome's incognito as remembered, not checked against Chrome. Private decisions are not listed on `browser://settings` or Site Settings.
 - **Certificates:** a certificate accepted in a private window is kept in `privateExceptions` in `loadErrors.ts`, in memory, and holds for the pages of that session only. The profile's exceptions hold there too. Not tested.
 - **Downloads:** the files are saved as any (in Chrome too), and listed on `browser://downloads` of every window while their session lasts (`DownloadEntry.private`); Retry downloads again in that session. They never go into `downloads.json`, and leave the list when their session ends, unless still running. Not tested.
-- **Agents:** Share Tab with Agent refuses a private tab ("Tabs of a private window are not shared with agents", tested), and `open_tab` never opens in a private window (`targetManager` in `agentAccess.ts`; not tested).
+
+## Agents
+
+A private window's tabs are shared with agents as any ([AGENT_MCP.md](../AGENT_MCP.md)): Share Tab with Agent, or Allow in an agent's prompt. The agent then works with that window's cookies and logins (tested: it reads the private page's cookie, not the profile's). `open_tab` opens in the window in front, a private one too, and its prompt then says "in a new tab of this private window". With no window focused (the user is in the agent's terminal) it opens in a window that is not private, if there is one (`targetManager` in `agentAccess.ts`; not tested).
 
 Not done: the main process's log (stdout) still prints private tabs' URLs (`[TabManager] Initializing view for tab`), as it does every tab's. The app writes it nowhere itself, only a terminal that started it shows it.

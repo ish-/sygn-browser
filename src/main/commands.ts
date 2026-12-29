@@ -130,7 +130,6 @@ function moveToOtherWindow(win: BrowserWindow, manager: TabManager, id?: string)
 function sayShared(manager: TabManager, shared: AgentShareResult) {
   if (shared.result === 'shared') manager.showToast('Tab shared with agents', siteLabel(shared.site));
   else if (shared.result === 'stopped') manager.showToast('Tab no longer shared with agents');
-  else if (shared.result === 'private') manager.showToast('Tabs of a private window are not shared with agents');
   else manager.showToast('This page cannot be shared with agents');
 }
 

@@ -17,6 +17,9 @@ import type { TabManager } from './TabManager';
  *
  * Every connected agent sees the same shared tabs: an MCP client's name is
  * self-reported, so there is nothing to tell agents apart by.
+ *
+ * A private window's tabs (privateBrowsing.ts) are shared as any, with the private window's
+ * cookies and logins; open_tab opens in a private window when it is the one in front.
  */
 
 export type AgentTabState = 'on' | 'paused';
@@ -171,9 +174,7 @@ export type AgentShareResult =
   | { result: 'shared'; site: string }
   | { result: 'stopped' }
   /** A browser:// page, which is never shared, or a page without a site (about:blank, data:). */
-  | { result: 'unavailable' }
-  /** A private window's tab (privateBrowsing.ts): never shared. */
-  | { result: 'private' };
+  | { result: 'unavailable' };
 
 /**
  * Share Tab with Agent, on the tab in front, or on the page `wc` (a tab's menu in the switcher):
@@ -181,7 +182,6 @@ export type AgentShareResult =
  * tab moved to.
  */
 export function toggleAgentAccess(manager: TabManager, wc?: WebContents): AgentShareResult {
-  if (manager.isPrivate) return { result: 'private' };
   const tab = manager.agentTabs().find((t) => (wc ? t.webContents === wc : t.active));
   const site = tab ? siteOf(tab.webContents.getURL()) : null;
   if (!tab) return { result: 'unavailable' };
@@ -250,11 +250,15 @@ function windowOf(wc: WebContents): BrowserWindow | undefined {
   return managers().find((m) => m.hasTabWebContents(wc.id))?.window() ?? undefined;
 }
 
-/** The window an agent's new tab goes to, and the space it shows: the focused browser window, else any; never a private one. */
+/**
+ * The window an agent's new tab goes to, and the space it shows: the focused browser window, a
+ * private one too (privateBrowsing.ts); with none focused (the user is in the agent's terminal),
+ * a window that is not private, else any.
+ */
 function targetManager(): [BrowserWindow, TabManager] | undefined {
   const focused = BrowserWindow.getFocusedWindow();
-  const shown = managers().filter((m) => m.window() && !m.isPrivate);
-  const manager = shown.find((m) => m.window() === focused) ?? shown[0];
+  const shown = managers().filter((m) => m.window());
+  const manager = shown.find((m) => m.window() === focused) ?? shown.find((m) => !m.isPrivate) ?? shown[0];
   const win = manager?.window();
   return win && manager ? [win, manager] : undefined;
 }
@@ -265,14 +269,17 @@ export async function requestOpenTab(agent: string, input: string, focus: boolea
   const site = siteOf(url)!;
   const target = targetManager();
   if (!target) throw new AgentError('No browser window is open.');
+  const where = target[1].isPrivate
+    ? 'in a new tab of this private window, with its cookies and logins'
+    : `in a new tab, ${CONSEQUENCE}`;
   const allowed = await ask(
     target[0],
     `${agent} wants to open ${siteLabel(site)} and control it`,
-    `${url}\n\nIt will see and act on ${siteLabel(site)} in a new tab, ${CONSEQUENCE}.`
+    `${url}\n\nIt will see and act on ${siteLabel(site)} ${where}.`
   );
   if (!allowed) throw new AgentError('The user denied opening this page. Do not ask again for the same page unless they tell you to.');
-  // The window may have closed while the prompt was up.
-  const [, manager] = targetManager() ?? [];
+  // Where the prompt said; another window if that one closed while the prompt was up.
+  const manager = target[1].window() ? target[1] : targetManager()?.[1];
   const wc = manager?.openTabForExtension(url, focus);
   if (!wc) throw new AgentError('The tab could not be opened.');
   allow(wc, site);
