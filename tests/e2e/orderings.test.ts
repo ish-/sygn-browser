@@ -111,9 +111,9 @@ for (const seed of SEEDS) {
           case 'openNext': m.openTab(url, true, m.activeTabId); break;
           case 'openBackground': m.openTabInBackground(url, id); did += ` from ${id}`; break;
           case 'popup': {
-            // A popup with an opener: opened from the page, as a user's click does.
+            // A tab with window.opener: opened from the page, as a user's click does.
             const wc = ctx.activeWc();
-            if (wc && /^http/.test(wc.getURL())) wc.executeJavaScript(`window.open(${JSON.stringify(opener)}, '_blank', 'popup'); 0`, true).catch(() => {});
+            if (wc && /^http/.test(wc.getURL())) wc.executeJavaScript(`window.open(${JSON.stringify(opener)}); 0`, true).catch(() => {});
             else did += ' (not a web page: none)';
             break;
           }

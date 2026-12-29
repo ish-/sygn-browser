@@ -175,7 +175,8 @@ export async function setupExtensions(host: ExtensionsHost): Promise<void> {
       const manager = host.getManager(win);
       const wc = manager?.openTabForExtension(details.url || 'browser://home', details.active !== false);
       if (!wc) throw new Error('Sygn: could not create tab');
-      return [wc, win];
+      // Asked for in a page's popup window, it opened in the window of the popup's opener (pagePopups.ts)
+      return [wc, host.tabOwner(wc)?.window() ?? win];
     },
 
     // The tab's own space, which the window may no longer show (spaces.ts): its active tab changes there.
@@ -245,7 +246,7 @@ export function startPrivateLibrary(ses: Session): ElectronChromeExtensions | nu
       // Not browser://home: our pages run in the default session, which this library cannot track
       const wc = host.getManager(win)?.openTabForExtension(details.url || 'about:blank', details.active !== false);
       if (!wc || wc.session !== ses) throw new Error('Sygn: could not create tab');
-      return [wc, win];
+      return [wc, host.tabOwner(wc)?.window() ?? win];
     },
 
     selectTab(wc, win) {

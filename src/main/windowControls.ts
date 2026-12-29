@@ -7,7 +7,7 @@ import { isDarkColor, isToneDirection, toneColor, ToneDirection } from './colorT
 import type { AgentTabState } from './agentAccess';
 import type { ExtensionNotice } from './extensionUpdates';
 import type { DownloadsIndicator } from './downloads';
-import { isTitleBarButtonId, TitleBarButtonId } from '../shared/titleBarButtons';
+import { isTitleBarButtonId, TITLE_BAR_BUTTONS, TitleBarButtonId } from '../shared/titleBarButtons';
 import type { FileKind } from '../shared/address';
 
 /**
@@ -66,6 +66,8 @@ export interface TitleBarInfo {
   spaceColor?: string;
   /** A private window (privateBrowsing.ts): the strip says so, and shows the icons of extensionPartition only. */
   private?: boolean;
+  /** A page's popup window (pagePopups.ts): the strip shows Back, Forward, Reload and the address only. */
+  popup?: boolean;
   /** A private window's: the partition of its session with extensions on disk, null for none (privateExtensions.ts). */
   extensionPartition?: string | null;
 }
@@ -252,8 +254,10 @@ function pushTitleBarInfo(win: BrowserWindow) {
   const framed = pageBorderWidth(win) > 0;
   const stripHeight = pinnedStripHeight(win);
   const fullScreen = win.isFullScreen();
+  const hidden = info.popup ? NOT_IN_POPUP_STRIP : hiddenButtons;
+  const notice = info.popup ? null : extensionNotice;
   wc
-    .executeJavaScript(`update(${JSON.stringify({ ...info, color, maximized, extensionNotice, extensionKeys, hiddenExtensions, hidden: hiddenButtons, tips, framed, stripHeight, fullScreen, downloads })})`)
+    .executeJavaScript(`update(${JSON.stringify({ ...info, color, maximized, extensionNotice: notice, extensionKeys, hiddenExtensions, hidden, tips, framed, stripHeight, fullScreen, downloads })})`)
     .catch(() => {});
 }
 
@@ -264,6 +268,8 @@ export function refreshTitleBars() {
 
 /** App-wide: the buttons unchecked in Settings (setting `titleBarHiddenButtons`, src/shared/titleBarButtons.ts). */
 let hiddenButtons: TitleBarButtonId[] = [];
+/** What a popup window's strip leaves out, whatever Settings say: it is small, and has no tabs or panels. */
+const NOT_IN_POPUP_STRIP = TITLE_BAR_BUTTONS.map((b) => b.id).filter((id) => !['back', 'forward', 'reload'].includes(id));
 
 /** Apply the setting `titleBarHiddenButtons` to every window's strip. */
 export function setTitleBarHiddenButtons(value: unknown) {
@@ -326,7 +332,8 @@ export function setDownloadsIndicator(state: DownloadsIndicator) {
 export function showDownloadStarted(win: BrowserWindow): boolean {
   const wc = ready.get(win);
   if (modes.get(win) !== 'pinned' || !wc || wc.isDestroyed()) return false;
-  if (hiddenButtons.includes('downloads') || inPageFullScreen(win)) return false;
+  const info: TitleBarInfo | null = JSON.parse(titleBarInfo.get(win) ?? 'null');
+  if (hiddenButtons.includes('downloads') || info?.popup || inPageFullScreen(win)) return false;
   wc.executeJavaScript('downloadStarted()').catch(() => {});
   return true;
 }

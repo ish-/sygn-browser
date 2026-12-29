@@ -5,6 +5,8 @@ import { registerContextMenu } from './contextMenu';
 import { HistoryManager } from './HistoryManager';
 import { trackTab, markActiveTab, moveTrackedTab } from './extensions';
 import { closePopupsOver } from './extensionPopup';
+import { closePagePopups, openPagePopup, showPagePopups } from './pagePopups';
+import { asksForPopupWindow } from './popupFeatures';
 import { privateExtensionsPartition } from './privateExtensions';
 import { onTitleBarFocus, setTitleBarInfo, titleBarContents, titleBarInset, TitleBarAction } from './windowControls';
 import { pageColor } from './pageColor';
@@ -285,6 +287,26 @@ export class TabManager {
     return this.space.private === true;
   }
 
+  /** The tab set of a page's popup window (pagePopups.ts): it holds the popup's page alone, and nothing of it is kept. */
+  public get isPopup(): boolean {
+    return this.space.popup === true;
+  }
+
+  /** The page that opened this popup window; null for any other tab set. */
+  public popupOpener: Electron.WebContents | null = null;
+
+  /**
+   * Where a popup window's other pages open (a link to a new tab, Site Settings): in the tab set of
+   * the page that opened it, through other popups, with that page's tab as their opener. None for
+   * a tab set that is no popup's.
+   */
+  public popupHost(): { manager: TabManager; openerId?: string } | undefined {
+    const page = this.popupOpener;
+    const opener = page && tabOwners.get(page);
+    if (!opener || page.isDestroyed()) return undefined;
+    return opener.popupHost() ?? { manager: opener, openerId: opener.findTabIdByWebContentsId(page.id) };
+  }
+
   /**
    * A private space's session in memory, made for its window or kept from the private window it
    * was split off from (privateBrowsing.ts); null for any other space.
@@ -396,6 +418,7 @@ export class TabManager {
     }
     this.updateBounds();
     this.syncTabVisibility();
+    this.syncPagePopups();
     this.updateTitleBar();
     this.broadcastTabsUpdate();
     this.onStateChange();
@@ -445,6 +468,7 @@ export class TabManager {
     if (windowSpace.get(win) === this) windowSpace.delete(win);
     this.mainWindow = null;
     this.uiView = null;
+    this.syncPagePopups();
     // Its window may be closing (main.ts keeps a named space): its pages are not going with it.
     this.windowClosing = false;
     if (park) {
@@ -664,6 +688,7 @@ export class TabManager {
           agent: wc && !wc.isDestroyed() ? agentTabState(wc) : undefined,
           spaceColor: this.space.color,
           private: this.isPrivate || undefined,
+          popup: this.isPopup || undefined,
           // Whose extension icons the strip shows: a private window's copies, or none (privateExtensions.ts)
           extensionPartition: this.privateSession ? privateExtensionsPartition(this.privateSession) : undefined,
       });
@@ -671,6 +696,8 @@ export class TabManager {
 
   /** A click on a title bar button, then the focus the click took goes back to what is in front. */
   public titleBarAction(action: TitleBarAction) {
+      // A popup window has its own page alone: its strip shows only these (titleBarPage.ts).
+      if (this.isPopup && !['back', 'forward', 'reload', 'hard-reload', 'stop', 'minimize', 'maximize', 'close'].includes(action)) return;
       const activeWc = () => (this.activeTabId ? this.tabs.get(this.activeTabId)?.view?.webContents : undefined);
       // Panel buttons toggle: a second click closes the panel they opened.
       const togglePanel = (mode: UiMode, show: () => void) => (this.currentMode === mode ? this.hideUi() : show());
@@ -814,7 +841,10 @@ export class TabManager {
       // them, so `window.opener`, postMessage and the popup's window.close() keep working (sign-in
       // and payment popups need them). A popup's window.close() destroys its webContents, and the
       // tab closes with it (the 'destroyed' handler below).
-      view.webContents.setWindowOpenHandler(({ url, disposition, referrer, postBody }) => {
+      // One with a size becomes a popup window instead (pagePopups.ts), while its opener is in
+      // front. What a popup window's own page opens goes to the tabs of the page that opened it.
+      view.webContents.setWindowOpenHandler(({ url, disposition, features, referrer, postBody }) => {
+        const target = () => owner().popupHost()?.manager ?? owner();
         if (owner().isInternalUrl(url)) {
           owner().openTab(url, true, id);
           return { action: 'deny' };
@@ -831,7 +861,7 @@ export class TabManager {
             } : {}),
           });
           // A shared tab's page shares the tabs it opens (agentAccess.ts).
-          const opened = owner().tabs.get(newId)?.view?.webContents;
+          const opened = target().tabs.get(newId)?.view?.webContents;
           if (opened) shareOpenedTab(view.webContents, opened);
           owner().toastOpenedInBackground(url);
           return { action: 'deny' };
@@ -847,9 +877,15 @@ export class TabManager {
             // Electron passes the new webContents in `options`, though its types leave it out.
             const adopt = (options as { webContents?: Electron.WebContents }).webContents;
             if (!adopt) throw new Error('Sygn: window.open without a webContents');
-            const newId = owner().openTab(url, true, id, adopt);
+            const from = owner();
+            if (asksForPopupWindow(disposition, features) && from.isAttached() && id === from.activeTabId) {
+              openPagePopup({ opener: view.webContents, from, page: adopt, url, features });
+              shareOpenedTab(view.webContents, adopt);
+              return adopt;
+            }
+            const newId = from.openTab(url, true, id, adopt);
             shareOpenedTab(view.webContents, adopt);
-            return owner().tabs.get(newId)?.view?.webContents ?? adopt;
+            return target().tabs.get(newId)?.view?.webContents ?? adopt;
           },
         };
       });
@@ -885,6 +921,9 @@ export class TabManager {
       });
 
       view.webContents.on('did-navigate', (_e, url) => {
+        // Another document is in: the page that opened them is gone. Not at the navigation's start,
+        // which a download or an app's link also makes, and leaves the page.
+        closePagePopups(view.webContents);
         const t = owner().tabs.get(id);
         if (t) {
           // Another site's icon is not this page's: none until the page lists its own.
@@ -926,6 +965,7 @@ export class TabManager {
       watchLoadErrors(view.webContents, () => {
         const t = owner().tabs.get(id);
         if (!t || view.webContents.isDestroyed()) return;
+        closePagePopups(view.webContents);
         const url = view.webContents.getURL();
         if (originOf(url) !== originOf(t.url)) {
           t.favicon = undefined;
@@ -1046,6 +1086,13 @@ export class TabManager {
    * @param adopt The webContents Chromium created for a page's popup (see TabData.adopt).
    */
   public openTab(url: string, afterCurrent: boolean = false, openerId?: string, adopt?: Electron.WebContents): string {
+    // A popup window holds its own page alone: any other goes to the page's that opened it.
+    const host = this.tabs.size > 0 ? this.popupHost() : undefined;
+    if (host) {
+      const id = host.manager.openTab(url, true, host.openerId, adopt);
+      host.manager.window()?.focus();
+      return id;
+    }
     // Intercept internal browser:// URLs
     if (this.isInternalUrl(url)) {
       return this.openInternalPage(url);
@@ -1091,6 +1138,8 @@ export class TabManager {
    * Inserts at position 1 in switch history (behind current).
    */
   public openTabInBackground(url: string, openerId?: string, load?: Electron.LoadURLOptions): string {
+    const host = this.popupHost();
+    if (host) return host.manager.openTabInBackground(url, host.openerId, load);
     const finalUrl = withScheme(url);
     const id = newTabId();
 
@@ -1144,6 +1193,12 @@ export class TabManager {
    * unseen (closeUnloadedTab). Once every file has settled, a notice counts the tabs left behind.
    */
   public openFilesAndLinks({ files, folders, links }: FilesAndLinks) {
+    const host = this.popupHost()?.manager;
+    if (host) {
+      host.openFilesAndLinks({ files, folders, links });
+      host.window()?.focus();
+      return;
+    }
     const opener = this.activeTabId;
     // In reverse: each goes right after the current tab.
     const openAll = (urls: string[]) => [...urls].reverse().map(url => this.openTabInBackground(url, opener ?? undefined)).reverse();
@@ -1277,6 +1332,18 @@ export class TabManager {
         }
         this.hideUi();
         this.onStateChange();
+    }
+  }
+
+  /**
+   * The popup windows the tabs' pages opened (pagePopups.ts) show with the tab in front, and hide
+   * with the others. A panel of the overlay hides them too: they would lie over it.
+   */
+  private syncPagePopups() {
+    const clear = this.currentMode === 'hidden' || this.currentMode === 'find';
+    for (const [id, tab] of this.tabs) {
+      const wc = tab.view?.webContents;
+      if (wc && !wc.isDestroyed()) showPagePopups(wc, clear && id === this.activeTabId ? this.window() : null);
     }
   }
 
@@ -1584,6 +1651,7 @@ export class TabManager {
     if (!win) {
       // No window shows this tab set: the tab is in front once one does (attachTo).
       this.activeTabId = id;
+      this.syncPagePopups();
       this.switchHistory = [id, ...this.switchHistory.filter(tid => tid !== id)];
       this.recordLocation();
       this.onStateChange();
@@ -1598,6 +1666,7 @@ export class TabManager {
 
     this.activeTabId = id;
     this.closeExtensionPopups();
+    this.syncPagePopups();
     this.updateTitleBar();
 
     // Update switch history: move to front (MRU)
@@ -2003,6 +2072,8 @@ export class TabManager {
     const tab = id ? this.tabs.get(id) : undefined;
     if (!id || !tab || target === this || target.mainWindow?.isDestroyed()) return false;
     if (target.privateSession !== this.privateSession) return false;
+    // A popup window keeps its page, and takes no other.
+    if (this.isPopup || target.isPopup) return false;
     const wasActive = id === this.activeTabId;
     const keepUi = stay && this.currentMode === 'tab-switcher';
     // Find, Go to Heading and the sign-in prompt hold the active tab's page.
@@ -2065,6 +2136,7 @@ export class TabManager {
       this.switchHistory = [tab.id, ...this.switchHistory.filter(tid => tid !== tab.id)];
       this.recordLocation();
       this.syncTabVisibility();
+      this.syncPagePopups();
     } else {
       if (tab.view) {
         // On top for now: switchToTab puts it in its place.
@@ -2090,7 +2162,8 @@ export class TabManager {
     const wasActive = id === this.activeTabId;
 
     // While the view still lives: its history with page state (scroll, forms), as the session keeps it.
-    if (remember) pushClosed({
+    // Not a popup window's: without the page that opened it, it leads nowhere.
+    if (remember && !this.isPopup) pushClosed({
       kind: 'tab',
       id, url: tab.url, title: tab.title, openerId: tab.openerId, favicon: tab.favicon,
       ...this.sessionHistory(tab),
@@ -2141,7 +2214,7 @@ export class TabManager {
     } else {
       // No tabs left
       const settings = this.getSettings();
-      if (settings.closeWindowWithLastTab && this.mainWindow) {
+      if ((settings.closeWindowWithLastTab || this.isPopup) && this.mainWindow) {
         this.mainWindow.close();
       } else {
         this.broadcastTabsUpdate();
@@ -2434,6 +2507,12 @@ export class TabManager {
    * @param openerId A page the new tab is about: it goes right after it, and back returns there (backClosesTab).
    */
   private openInternalPage(url: string, openerId?: string): string {
+    const host = this.popupHost();
+    if (host) {
+      const id = host.manager.openInternalPage(url, host.openerId);
+      host.manager.window()?.focus();
+      return id;
+    }
     // Find existing tab with this URL; Settings is one tab, whatever its search
     for (const [id, tab] of this.tabs.entries()) {
       if (tab.url === url || (isSettingsUrl(url) && isSettingsUrl(tab.url))) {
@@ -2463,6 +2542,8 @@ export class TabManager {
   }
 
   public showHome() {
+      // A popup window whose page has gone closes: it never gets another.
+      if (this.isPopup) return;
       this.openInternalPage(`${BROWSER_SCHEME}://home`);
   }
 
@@ -2537,6 +2618,7 @@ export class TabManager {
       if (this.outlineTarget && mode !== 'tab-switcher') this.outlineCancel();
       this.currentMode = mode;
       this.syncOverlayBlur();
+      this.syncPagePopups();
       refreshLinkHint(win);
 
       let payload: any = undefined;
@@ -2825,6 +2907,8 @@ export class TabManager {
 
   /** chrome.tabs.create: open a tab and return its (already created) webContents. */
   public openTabForExtension(url: string, active: boolean): Electron.WebContents | undefined {
+    const host = this.popupHost()?.manager;
+    if (host) return host.openTabForExtension(url, active);
     const id = this.isInternalUrl(url) || active ? this.openTab(url, true) : this.openTabInBackground(url);
     return this.tabs.get(id)?.view?.webContents;
   }

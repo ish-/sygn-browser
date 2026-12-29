@@ -297,12 +297,34 @@ export function commandStates(win: BrowserWindow | null): Partial<Record<Command
   return states;
 }
 
+/** What a page's popup window (pagePopups.ts) does itself: what acts on its page, on settings, or opens a window. */
+const IN_POPUP: ReadonlySet<CommandId> = new Set<CommandId>([
+  'tab.close', 'tab.toggleMute', 'agent.shareTab', 'agent.stopAll',
+  'page.find', 'page.translate', 'page.reload', 'page.hardReload', 'page.copyUrl', 'page.copyMarkdownLink', 'page.siteSettings',
+  'nav.back', 'nav.forward', 'view.devTools', 'view.console', 'view.windowControls', 'window.new', 'window.newPrivate',
+  'settings.images', 'settings.javascript', 'settings.doNotTrack', 'settings.thirdPartyCookies',
+]);
+
+/** What would act on the page or the tab in front, and a popup window has no such thing: not done to its opener's instead. */
+const NOT_IN_POPUP: ReadonlySet<CommandId> = new Set<CommandId>([
+  'page.openUrl', 'page.goToHeading', 'tab.togglePin', 'tab.toggleKeepAwake', 'tab.moveToNewWindow', 'tab.moveToWindow',
+]);
+
 /**
- * Run a command for a window (the focused one for the menu, the sender's for the palette).
+ * Run a command for a window (the focused one for the menu, the sender's for the palette). From a
+ * popup window, the commands about tabs, spaces and panels run in the window of the page that
+ * opened it, which comes to the front.
  * @param byKey Run by its hotkey (the menu item's `triggeredByAccelerator`), not by a click or the palette.
  */
 export function runCommand(id: CommandId, win: BrowserWindow | null, byKey = false) {
-  const manager = win && host ? host.managerFor(win) : undefined;
+  let manager = win && host ? host.managerFor(win) : undefined;
+  if (manager?.isPopup && !IN_POPUP.has(id)) {
+    if (NOT_IN_POPUP.has(id)) return manager.showToast('Not in a popup window', commandSpec(id).title);
+    manager = manager.popupHost()?.manager;
+    win = manager?.window() ?? null;
+    if (!manager || !win) return;
+    win.focus();
+  }
   HANDLERS[id]({ win, manager, byKey });
 }
 

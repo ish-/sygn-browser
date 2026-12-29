@@ -59,6 +59,8 @@ import { setupSearchSuggest } from './searchSuggest';
 import { SEARCH_DEFAULTS, defaultEngine } from '../shared/searchEngines';
 import { translateTarget } from '../shared/translateLanguages';
 import { quitMenuItem } from './confirmQuit';
+import { onPagePopup, pagePopupBounds, releasePagePopups, trackPagePopup } from './pagePopups';
+import { parsePopupFeatures } from './popupFeatures';
 import { isOutsideAddress } from '../shared/address';
 
 /** A closed window as ⌘⇧T keeps it: its space, and where the window was. Before spaces it had no SpaceInfo. */
@@ -264,13 +266,13 @@ function isDisposable(space: TabManager): boolean {
 function saveSession() {
   if (isQuitting) return;
   
-  // Nothing of a private window (privateBrowsing.ts).
+  // Nothing of a private window (privateBrowsing.ts), nor of a page's popup (pagePopups.ts).
   const windows: WindowState[] = [];
   for (const [windowId, manager] of windowManagers.entries()) {
     const window = BrowserWindow.fromId(windowId);
-    if (window && !window.isDestroyed() && !manager.isPrivate) windows.push(windowState(window, manager));
+    if (window && !window.isDestroyed() && !manager.isPrivate && !manager.isPopup) windows.push(windowState(window, manager));
   }
-  const spaces = allSpaces().filter(s => !s.isPrivate && (s.isAttached() || !isDisposable(s))).map(spaceState);
+  const spaces = allSpaces().filter(s => !s.isPrivate && !s.isPopup && (s.isAttached() || !isDisposable(s))).map(spaceState);
 
   const data: SessionData = { spaces, windows };
   try {
@@ -632,6 +634,20 @@ function makePrivateSpace(state?: TabManagerState, ses: Electron.Session = newPr
   return space;
 }
 
+/**
+ * The tab set of a popup window that the page `opener` in `from` opened (pagePopups.ts): in that
+ * page's session, a private one too, and in its space's colour.
+ */
+function makePopupSpace(from: TabManager, opener: WebContents): TabManager {
+  const info: SpaceInfo = { id: newSpaceId(), popup: true };
+  if (from.isPrivate) info.private = true;
+  if (from.space.color) info.color = from.space.color;
+  const space = new TabManager(info, debouncedSaveSession, historyManager, () => browserSettings, undefined, from.privateSession);
+  space.popupOpener = opener;
+  addSpace(space);
+  return space;
+}
+
 /** A space dropped from the list: its pages close. */
 function dropSpace(space: TabManager) {
   removeSpace(space);
@@ -690,6 +706,7 @@ function showSpace(win: BrowserWindow, space: TabManager) {
   const overlay = windowOverlays.get(win.id);
   if (!overlay) return;
   const left = windowManagers.get(win.id);
+  if (left?.isPopup) return;
   // A private window shows its own space only, and its space no other window (privateBrowsing.ts).
   if (left?.isPrivate || space.isPrivate) {
     left?.showToast('A private window shows no other space');
@@ -707,8 +724,12 @@ function showSpace(win: BrowserWindow, space: TabManager) {
   spacesChanged();
 }
 
-/** A new browser window showing `space`, by default a new unnamed one; a private one for a private space (makePrivateSpace). */
-function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rectangle>; titleBar?: unknown } = {}) {
+/**
+ * A new browser window showing `space`, by default a new unnamed one; a private one for a private
+ * space (makePrivateSpace). With `popupOver`, a page's popup window over that one, not shown yet
+ * (onPagePopup below).
+ */
+function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rectangle>; titleBar?: unknown; popupOver?: BrowserWindow } = {}) {
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
 
   const mainWindow = new BrowserWindow({
@@ -717,6 +738,8 @@ function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rect
     width: opts.bounds?.width || Math.floor(width * 0.8),
     height: opts.bounds?.height || Math.floor(height * 0.8),
     frame: false,
+    // A popup stays over its opener's window and moves with it, and has no life of its own in the Dock or in full screen.
+    ...(opts.popupOver ? { parent: opts.popupOver, show: false, minimizable: false, maximizable: false, fullscreenable: false } : {}),
     // Not `transparent`: it loads macOS's WindowServer in Mission Control and App Exposé (docs/architecture/window.md).
     backgroundColor: '#333333',
     icon: APP_ICON, // Windows and Linux; macOS takes the Dock icon (whenReady)
@@ -757,7 +780,8 @@ function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rect
   windowOverlays.set(mainWindow.id, uiView);
   spacesChanged();
   const windowId = mainWindow.id;
-  const toFront = () => { windowFocusOrder = [windowId, ...windowFocusOrder.filter(id => id !== windowId)]; };
+  // A popup is no window for a tab or a link from elsewhere to go to.
+  const toFront = () => { if (!space.isPopup) windowFocusOrder = [windowId, ...windowFocusOrder.filter(id => id !== windowId)]; };
   toFront();
   mainWindow.on('focus', toFront);
   // A new window comes to the front: the View menu's checkbox shows its title bar.
@@ -778,11 +802,12 @@ function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rect
   }
 
   mainWindow.on('close', () => {
+    releasePagePopups(mainWindow);
     const shown = windowManagers.get(windowId);
     windowManagers.delete(windowId);
-    if (shown?.isPrivate) {
-      // Nothing of a private window is kept, nor offered to ⌘⇧T: its space goes with it, and its
-      // pages close with the window (TabManager.wireWindow).
+    if (shown?.isPrivate || shown?.isPopup) {
+      // Nothing of a private window or a popup is kept, nor offered to ⌘⇧T: its space goes with it,
+      // and its pages close with the window (TabManager.wireWindow).
       removeSpace(shown);
     } else if (shown && !isQuitting) {
       // Not while quitting: the session brings the windows back with their spaces.
@@ -819,6 +844,18 @@ function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rect
 
   return mainWindow;
 }
+
+// window.open with a size (pagePopups.ts): a small window over the page's, its strip always there to
+// show the address and to move it by.
+onPagePopup(({ opener, from, page, url, features }) => {
+  const parent = from.window();
+  if (!parent) throw new Error('Sygn: a popup window without its opener\'s window');
+  const space = makePopupSpace(from, opener);
+  const win = createWindow({ space, popupOver: parent, titleBar: 'pinned' });
+  win.setBounds(pagePopupBounds(win, parent, parsePopupFeatures(features)));
+  space.openTab(url, false, undefined, page);
+  trackPagePopup(opener, win);
+});
 
 /** Open a window with the given URLs as tabs (chrome.windows.create, Open Link in New Window); with `privateSession`, a private one in that session. */
 function createWindowWithUrls(urls: string[], bounds: Partial<Electron.Rectangle> = {}, privateSession: Electron.Session | null = null) {
@@ -1177,9 +1214,15 @@ const WINDOW_CONTROLS_MENU_ID = 'show-window-controls';
 function newWindowTitleBar(saved?: unknown): TitleBarMode {
   if (saved === 'pinned' || saved === 'auto') return saved;
   const front = BrowserWindow.getFocusedWindow();
-  const mode = front && windowManagers.has(front.id) ? titleBarModeOf(front) : 'off';
+  const mode = front && isBrowserWindow(front) ? titleBarModeOf(front) : 'off';
   if (mode !== 'off') return mode;
   return browserSettings.showWindowControls === false ? 'auto' : 'pinned';
+}
+
+/** Whether `win` is a browser window of the user's: not a page's popup, whose title bar is always pinned, nor an extension's. */
+function isBrowserWindow(win: BrowserWindow): boolean {
+  const manager = windowManagers.get(win.id);
+  return !!manager && !manager.isPopup;
 }
 
 /**
@@ -1188,7 +1231,7 @@ function newWindowTitleBar(saved?: unknown): TitleBarMode {
  */
 function toggleTitleBar(win: BrowserWindow | null) {
   const manager = win ? windowManagers.get(win.id) : undefined;
-  if (win && manager) {
+  if (win && manager && isBrowserWindow(win)) {
     const pinned = titleBarModeOf(win) !== 'pinned';
     setWindowControls(win, pinned ? 'pinned' : 'auto');
     manager.updateBounds();
@@ -1196,16 +1239,16 @@ function toggleTitleBar(win: BrowserWindow | null) {
     saveSettings(browserSettings);
     debouncedSaveSession();
   }
-  // Also from an extension popup's window, which has no title bar: Electron flipped the checkbox anyway.
+  // Also from a popup's window, whose title bar stays: Electron flipped the checkbox anyway.
   syncTitleBarMenuItem(win);
 }
 
-/** The View menu's checkbox: the title bar of the last browser window in front (kept while an extension popup is). */
+/** The View menu's checkbox: the title bar of the last browser window in front (kept while a popup is). */
 let titleBarMenuChecked = true;
 
 /** Show `win`'s title bar in the View menu's checkbox, if it is a browser window; otherwise put back the last one shown. */
 function syncTitleBarMenuItem(win: BrowserWindow | null | undefined) {
-  if (win && !win.isDestroyed() && windowManagers.has(win.id) && titleBarModeOf(win) !== 'off') {
+  if (win && !win.isDestroyed() && isBrowserWindow(win) && titleBarModeOf(win) !== 'off') {
     titleBarMenuChecked = titleBarModeOf(win) === 'pinned';
   }
   const item = Menu.getApplicationMenu()?.getMenuItemById(WINDOW_CONTROLS_MENU_ID);
@@ -1227,10 +1270,16 @@ const spaceOfTab = (tabId: string) => allSpaces().find(m => m.hasTab(tabId));
 // A tab of any space (the task manager; ⌘P's search across spaces): in its window, or a space no
 // window shows comes into the asking window
 ipcMain.on('tasks:open', (event, tabId: unknown) => {
-  const from = BrowserWindow.fromWebContents(event.sender);
-  const space = spaceOfTab(String(tabId));
+  revealTab(BrowserWindow.fromWebContents(event.sender), String(tabId));
+});
+
+function revealTab(from: BrowserWindow | null, tabId: string) {
+  const space = spaceOfTab(tabId);
   let target = space?.window() ?? from;
   if (!space || !target) return;
+  // A popup window shows with the page that opened it (pagePopups.ts)
+  const opener = space.popupHost()?.openerId;
+  if (opener) revealTab(from, opener);
   if (from && from !== target) windowManagers.get(from.id)?.hideUi();
   if (!space.isAttached()) {
     // A private window shows no other space: that one gets a window of its own.
@@ -1242,8 +1291,8 @@ ipcMain.on('tasks:open', (event, tabId: unknown) => {
     }
   }
   target.focus();
-  space.switchToTab(String(tabId));
-});
+  space.switchToTab(tabId);
+}
 
 // The row of spaces in the tab switcher (SpaceBar.tsx, src/main/spaces.ts)
 ipcMain.handle('spaces:list', (event) => spaceRows(BrowserWindow.fromWebContents(event.sender)));
@@ -1749,7 +1798,7 @@ app.whenReady().then(async () => {
     // Of the same session: a tab moves between the windows of one private session, or between the others.
     previousWindow: (win) => {
       const ses = windowManagers.get(win.id)?.privateSession ?? null;
-      const id = [...windowFocusOrder, ...windowManagers.keys()].find(id => id !== win.id && windowManagers.has(id) && (windowManagers.get(id)?.privateSession ?? null) === ses);
+      const id = [...windowFocusOrder, ...windowManagers.keys()].find(id => id !== win.id && windowManagers.has(id) && !windowManagers.get(id)?.isPopup && (windowManagers.get(id)?.privateSession ?? null) === ses);
       return id === undefined ? undefined : BrowserWindow.fromId(id) ?? undefined;
     },
     toggleSetting,
@@ -1929,7 +1978,7 @@ app.whenReady().then(async () => {
  */
 function openFromOtherApp(items: FilesAndLinks) {
   // Never into a private window, as in Chrome.
-  const front = [...windowFocusOrder, ...windowManagers.keys()].map(id => windowManagers.get(id)).find(m => m?.window() && !m.isPrivate);
+  const front = [...windowFocusOrder, ...windowManagers.keys()].map(id => windowManagers.get(id)).find(m => m?.window() && !m.isPrivate && !m.isPopup);
   let win: BrowserWindow | null | undefined;
   if (front) {
     front.hideUi();

@@ -16,8 +16,10 @@
  * Settings can hide are in src/shared/titleBarButtons.ts.
  *
  * A private window (privateBrowsing.ts) shows "Private" before the title, and no extension icons.
+ * A page's popup window (pagePopups.ts) is small, and its page may pose as another: it shows Back,
+ * Forward, Reload and the address, without the title, and a click on the address does nothing.
  *
- * Main pushes { url, title, favicon, file, loading, canGoBack, canGoForward, backClosesTab, pinned, color, private, maximized, hidden,
+ * Main pushes { url, title, favicon, file, loading, canGoBack, canGoForward, backClosesTab, pinned, color, private, popup, maximized, hidden,
  * extensionKeys, hiddenExtensions, framed, stripHeight, fullScreen, downloads }
  * with update(), and between updates the Downloads button's state with showDownloads() (the running downloads'
  * progress under a bobbing arrow) and downloadStarted() (a file drops in).
@@ -293,6 +295,10 @@ const HTML = `<!DOCTYPE html>
     display: flex; align-items: center; overflow: hidden; white-space: nowrap;
   }
   .field:hover { background: var(--hover); }
+  /* A popup window's address opens nothing: the bar moves the window there too, and it stays as bright as a title. */
+  :root.popup .field { app-region: drag; background: none; }
+  :root.popup #url, :root.popup .field:hover #url { color: var(--muted); }
+  :root.popup #url b { color: var(--fg); }
   /* The title keeps up to half of the middle; the URL gives way first. */
   #title-text {
     flex: none; max-width: 50cqw; margin-left: 6px;
@@ -436,7 +442,7 @@ const HTML = `<!DOCTYPE html>
 
   /** Title and URL in full, which may be cut off, above the hint. */
   function showTooltip(title, url) {
-    $('page').title = [title, url, HINTS.openUrl].filter(Boolean).join('\\n');
+    $('page').title = [title, url, !info.popup && HINTS.openUrl].filter(Boolean).join('\\n');
   }
 
   /** A web address with its host bright; a local file's path (info.file) with its name bright. */
@@ -541,7 +547,8 @@ const HTML = `<!DOCTYPE html>
     showAgent(info.agent);
     $('private').hidden = !info.private;
     // A private window shows its own copies of the extensions allowed there, and none in memory
-    const partition = info.private ? info.extensionPartition || null : '_self';
+    const partition = info.popup ? null : info.private ? info.extensionPartition || null : '_self';
+    document.documentElement.classList.toggle('popup', !!info.popup);
     $('extension-icons').hidden = !partition;
     if (partition && partition !== PARTITION) observeActions(partition);
     showExtensionNotice(info.extensionNotice);
@@ -560,7 +567,7 @@ const HTML = `<!DOCTYPE html>
     // The auto-hiding strip slides over the page and keeps its full height.
     if (location.hash !== '#autohide' && info.stripHeight) document.documentElement.style.setProperty('--strip-height', info.stripHeight + 'px');
     showUrl(info.url, info.file);
-    showTitle(info.title || '');
+    showTitle(info.popup ? '' : info.title || '');
     showIcon(info.favicon, info.file);
     // Not :empty with the icon inside: hidden while there is no page, and Close Tab with it.
     $('page').hidden = !info.url && !info.title;

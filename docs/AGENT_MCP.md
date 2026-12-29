@@ -116,7 +116,7 @@ Not verified:
 
 Known gaps:
 - Sharing a tab while the title bar strip is hidden gives no immediate feedback; the switcher shows it.
-- A popup that a shared tab in the background opens comes to the front, as any adopted popup does (`TabManager`'s window open handler).
+- A popup that a shared tab in the background opens comes to the front as a tab, as any adopted popup does (`TabManager`'s window open handler). From the tab in front, a popup with a size is a window of its own ([popups.md](architecture/popups.md)), shared the same way, and hides while another tab is in front: whether an agent can go on in it then is not tested.
 - A dialog the page opened before the agent's first call on the tab is not known: reads time out after 20 s, saying the page may be showing a dialog. The user has to answer it.
 - "Leave site?" (`beforeunload`, see `beforeUnload.ts`) holds the whole browser until you answer, so an agent's `navigate` from such a page waits for you too.
 - `prompt()` is not a dialog here: Electron answers it with `null` at once.

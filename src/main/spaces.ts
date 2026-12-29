@@ -29,6 +29,11 @@ export interface SpaceInfo {
    * it is never saved, listed in another window's row, counted by ⌃1 – ⌃9 or shown in another window.
    */
   private?: boolean;
+  /**
+   * The tab set of a page's popup window (pagePopups.ts), which holds the popup's page alone. As a
+   * private window's, it is never saved, listed or shown in another window.
+   */
+  popup?: boolean;
 }
 
 /** A space as session.json and ⌘⇧T keep it. */
@@ -70,14 +75,14 @@ export function noteSpaceIds(ids: Iterable<string>): void {
   }
 }
 
-/** Every space, private ones too: what must reach every tab goes through this. */
+/** Every space, private ones and popup windows' too: what must reach every tab goes through this. */
 export function allSpaces(): readonly TabManager[] {
   return spaces;
 }
 
-/** The spaces of the row and of ⌃1 – ⌃9, in order: all but private windows' spaces. */
+/** The spaces of the row and of ⌃1 – ⌃9, in order: all but private windows' spaces and popup windows'. */
 function listedSpaces(): TabManager[] {
-  return spaces.filter((s) => !s.space.private);
+  return spaces.filter((s) => !s.space.private && !s.space.popup);
 }
 
 export function addSpace(space: TabManager): void {
@@ -178,7 +183,7 @@ export interface SpaceRowInfo {
 
 /** The row for the switcher of `win`. A private window's row has its own space alone. */
 export function spaceRows(win: BrowserWindow | null): SpaceRowInfo[] {
-  const own = win ? spaces.find((s) => s.space.private && s.window() === win) : undefined;
+  const own = win ? spaces.find((s) => s.space.private && !s.space.popup && s.window() === win) : undefined;
   const listed = own ? [own] : listedSpaces();
   return listed.map((s, i) => {
     const shownIn = s.window();

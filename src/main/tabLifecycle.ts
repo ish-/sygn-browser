@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import type { TabManager } from './TabManager';
+import { hasPagePopups } from './pagePopups';
 
 /*
  * What happens to tabs you are not looking at: they freeze, sleep and get archived, each after
@@ -280,8 +281,9 @@ function contentsOf(frame: Electron.WebFrameMain | null): WebContents | undefine
   }
 }
 
-/** A recent popup whose opener is open, or the opener of one. */
+/** A recent popup whose opener is open, or the opener of one; and as long as they are open, the opener of popup windows, which would close with it (pagePopups.ts). */
 function linkedByOpener(wc: WebContents): boolean {
+  if (hasPagePopups(wc)) return true;
   const recent = (popup: WebContents) => Date.now() - info(popup).createdAt < OPENER_LINK_MS;
   const opener = contentsOf(wc.opener);
   if (opener && !opener.isDestroyed() && recent(wc)) return true;
