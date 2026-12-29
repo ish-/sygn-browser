@@ -44,7 +44,7 @@ function lastGrapheme(text: string): string {
 
 function tooltip(space: SpaceRowInfo): string {
   const tabs = `${space.tabCount} ${space.tabCount === 1 ? 'tab' : 'tabs'}`;
-  if (space.private) return `Private window (${tabs}): no history, and its cookies and site data go when the last private window closes`;
+  if (space.private) return `Private window (${tabs}): no history; its cookies and site data are its own, and go when it closes`;
   const where = space.elsewhere ? ' · in another window' : '';
   const keys = space.number ? commandKeysText(`space.select${space.number}` as CommandId) : undefined;
   const what = space.name ?? `Unnamed space${space.activeTitle ? `: ${space.activeTitle}` : ''}`;

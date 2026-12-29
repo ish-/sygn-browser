@@ -26,7 +26,7 @@ export interface PageMenuHandlers {
 }
 
 interface ContextMenuHost {
-  /** Open a URL as the one tab of a new window (main.ts: createWindowWithUrls), private if `from`'s page is. */
+  /** Open a URL as the one tab of a new window (main.ts: createWindowWithUrls); from a private window, a private one in its session. */
   openInNewWindow: (url: string, from: WebContents) => void;
   /** The default search engine, for Search … for Image. */
   searchEngine: () => { name: string; url: string };

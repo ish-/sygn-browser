@@ -19,8 +19,9 @@ import { isPrivatePage } from './privateBrowsing';
  * that certificate and that error, for 7 days and over restarts, as Chrome does (certExceptions.ts),
  * and reloads. Subframes and subresources with an invalid certificate are refused unless their host
  * has such an exception. A host under HSTS gets no way past the error, as in Chrome (hstsApplies).
- * In a private window (privateBrowsing.ts) the exception stays in memory (`privateExceptions`) until
- * the last private window closes; the profile's exceptions hold there too.
+ * In a private window (privateBrowsing.ts) the exception stays in memory (`privateExceptions`), for
+ * its session alone, until the last window of that session closes; the profile's exceptions hold
+ * there too.
  */
 
 /** What the error page shows. Sent to preload-tab. */
@@ -70,8 +71,8 @@ const refused = new WeakMap<WebContents, CertificateErrorInfo & { url: string }>
 const waiting = new WeakMap<WebContents, (info: LoadErrorInfo) => void>();
 /** Certificates the user chose to proceed with. */
 const exceptions = new CertExceptions(path.join(app.getPath('userData'), 'certificate-exceptions.json'));
-/** Those chosen in private windows: `host|fingerprint|error`, never saved (forgetPrivateCertExceptions). */
-const privateExceptions = new Set<string>();
+/** Those chosen in private windows, per private session: `host|fingerprint|error`, never saved (forgetPrivateCertExceptions). */
+const privateExceptions = new Map<Electron.Session, Set<string>>();
 const exceptionKey = (host: string, fingerprint: string, error: string) => `${host}|${fingerprint}|${error}`;
 
 /** How long an error page waits for its did-fail-load. */
@@ -123,9 +124,9 @@ export function clearCertExceptions(): void {
   exceptions.clear();
 }
 
-/** The last private window closed. */
-export function forgetPrivateCertExceptions(): void {
-  privateExceptions.clear();
+/** The last window of a private session closed. */
+export function forgetPrivateCertExceptions(ses: Electron.Session): void {
+  privateExceptions.delete(ses);
 }
 
 /** Whether the tab shows an error page (its title is then not a page to keep in history). */
@@ -147,7 +148,7 @@ export function watchLoadErrors(wc: WebContents, onFailed: () => void): void {
     const callback = (allow: boolean) => setImmediate(() => cb(allow));
     const host = hostOf(url);
     const accepted = exceptions.has(host, certificate.fingerprint, error)
-      || (isPrivatePage(wc) && privateExceptions.has(exceptionKey(host, certificate.fingerprint, error)));
+      || (isPrivatePage(wc) && !!privateExceptions.get(wc.session)?.has(exceptionKey(host, certificate.fingerprint, error)));
     if (accepted) {
       callback(true);
       return;
@@ -218,7 +219,10 @@ export function setupLoadErrors(): void {
   ipcMain.on('load-error:proceed', (event) => {
     const cert = errors.get(event.sender)?.certificate;
     if (!cert || cert.hsts !== false) return;
-    if (isPrivatePage(event.sender)) privateExceptions.add(exceptionKey(cert.host, cert.fingerprint, cert.error));
+    if (isPrivatePage(event.sender)) {
+      const ses = event.sender.session;
+      privateExceptions.set(ses, (privateExceptions.get(ses) ?? new Set()).add(exceptionKey(cert.host, cert.fingerprint, cert.error)));
+    }
     else exceptions.add(cert.host, cert.fingerprint, cert.error);
     console.log(`[LoadErrors] proceeding to ${cert.host} despite ${cert.error}`);
     event.sender.reload();

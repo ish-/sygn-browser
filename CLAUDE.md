@@ -47,7 +47,7 @@ Three Vite targets: main (`src/main`), preloads (`src/preload`) and the renderer
 | Notices (toasts) and the ⌥ link hint | [notices-and-link-hint.md](docs/architecture/notices-and-link-hint.md) |
 | Tabs: orderings, history, openers, popups, closing, pinned, kept awake, switcher, pinch zoom | [tabs.md](docs/architecture/tabs.md) |
 | Spaces: switching, named and unnamed, hidden spaces, session format | [spaces.md](docs/architecture/spaces.md) |
-| Private windows: the session in memory, what they leave out | [private-windows.md](docs/architecture/private-windows.md) |
+| Private windows: a session in memory per window, what they leave out | [private-windows.md](docs/architecture/private-windows.md) |
 | Freeze, sleep, archive | [tab-lifecycle.md](docs/architecture/tab-lifecycle.md) |
 | Overlay conventions, context menus, `browser://` pages, Quick Open, find in page | [overlay.md](docs/architecture/overlay.md) |
 | Translate Page: Google Translate, the engine that writes into the page, the tab's mode | [translate.md](docs/architecture/translate.md) |

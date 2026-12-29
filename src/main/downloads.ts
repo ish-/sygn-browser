@@ -17,7 +17,8 @@
  *   downloads' progress. A download saved without the dialog tells its window (deps.started).
  * - A running download marked "Open when done" (`openWhenDone`) opens in its app once completed.
  * - A private window's download (`private`) is saved where any is, and listed, but never written to
- *   `downloads.json`; once the last private window closes, it leaves the list when it is not running.
+ *   `downloads.json`; once the last window of its session closes, it leaves the list when it is not
+ *   running.
  */
 import { app, BrowserWindow, session, shell } from 'electron';
 import { randomUUID } from 'crypto';
@@ -25,7 +26,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { writeFileAtomic } from './writeFileAtomic';
-import { currentPrivateSession, onPrivateSession } from './privateBrowsing';
+import { isLivePrivateSession, onPrivateSession } from './privateBrowsing';
 
 export type DownloadState = 'progressing' | 'paused' | 'completed' | 'cancelled' | 'interrupted';
 
@@ -105,6 +106,8 @@ const askedFor = new Set<string>();
 const saveAsFor = new Set<string>();
 /** Items of this run that have not finished; an interrupted item stays here, it may resume. */
 const live = new Map<string, Electron.DownloadItem>();
+/** A private window's download: its session (privateBrowsing.ts), for Retry and to forget it with the session. */
+const privateSessionOf = new Map<string, Electron.Session>();
 let deps: DownloadsDeps;
 let quitting = false;
 
@@ -123,8 +126,8 @@ export function setupDownloads(d: DownloadsDeps) {
   deps = d;
   load();
 
-  session.defaultSession.on('will-download', willDownload(false));
-  onPrivateSession((ses) => ses.on('will-download', willDownload(true)));
+  session.defaultSession.on('will-download', willDownload(null));
+  onPrivateSession((ses) => ses.on('will-download', willDownload(ses)));
 
   // Write the list while it still says which downloads were running; the quit cancels them.
   app.on('before-quit', () => {
@@ -136,8 +139,8 @@ export function setupDownloads(d: DownloadsDeps) {
   });
 }
 
-/** A session's 'will-download': where the file goes, then the entry. */
-function willDownload(isPrivate: boolean) {
+/** A session's 'will-download': where the file goes, then the entry. `privateSession`: the session, if a private one. */
+function willDownload(privateSession: Electron.Session | null) {
   return (event: Electron.Event, item: Electron.DownloadItem, webContents: Electron.WebContents) => {
     // A file of this disk is no download: a copy of it in Downloads is not what opening it meant,
     // unless a copy was asked for (Download Link, Retry).
@@ -159,16 +162,19 @@ function willDownload(isPrivate: boolean) {
     } else {
       item.setSavePath(freePath(dir, item.getFilename()));
     }
-    track(item, isPrivate);
+    track(item, privateSession);
     // The save dialog says it itself
     if (!askBeforeDownload) deps.started(webContents ?? null, path.basename(item.getSavePath()));
   };
 }
 
-/** The last private window closed: its downloads leave the list, all but those still running. */
-export function forgetPrivateDownloads() {
+/** The last window of a private session closed: its downloads leave the list, all but those still running. */
+export function forgetPrivateDownloads(ses: Electron.Session) {
   for (const entry of [...entries.values()]) {
-    if (entry.private && !live.has(entry.id)) removeEntry(entry.id);
+    if (privateSessionOf.get(entry.id) === ses && !live.has(entry.id)) {
+      removeEntry(entry.id);
+      privateSessionOf.delete(entry.id);
+    }
   }
 }
 
@@ -222,9 +228,9 @@ export function downloadAction(id: string, action: DownloadAction) {
         entry.state = 'progressing';
         changed(id, true);
       } else {
-        // A private window's download again only while a private window is open, in its session.
-        const ses = entry.private ? currentPrivateSession() : session.defaultSession;
-        if (!ses) break;
+        // A private window's download again only while a window of its session is open, in that session.
+        const ses = entry.private ? privateSessionOf.get(id) : session.defaultSession;
+        if (!ses || (entry.private && !isLivePrivateSession(ses))) break;
         item?.cancel();
         removeEntry(id);
         downloadAsked(ses, entry.url);
@@ -267,9 +273,9 @@ export function clearDownloads() {
 
 /* ────── Tracking ────── */
 
-function track(item: Electron.DownloadItem, isPrivate: boolean) {
+function track(item: Electron.DownloadItem, privateSession: Electron.Session | null) {
   const entry: DownloadEntry = {
-    ...(isPrivate ? { private: true } : {}),
+    ...(privateSession ? { private: true } : {}),
     id: randomUUID(),
     url: item.getURL(),
     filename: item.getFilename(),
@@ -282,6 +288,7 @@ function track(item: Electron.DownloadItem, isPrivate: boolean) {
   };
   entries.set(entry.id, entry);
   live.set(entry.id, item);
+  if (privateSession) privateSessionOf.set(entry.id, privateSession);
   trim();
   changed(entry.id, true);
 

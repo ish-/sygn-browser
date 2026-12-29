@@ -28,10 +28,10 @@ export interface CommandHost {
   createPrivateWindow(): void;
   /**
    * A new window, as ⌘N opens it, but without a tab of its own until one is added before it loads;
-   * with `isPrivate`, a private one.
+   * with `privateSession`, a private one in that session.
    */
-  openWindow(isPrivate?: boolean): BrowserWindow;
-  /** The browser window that was in front before `win`, else any other: private if `win` is, else not. */
+  openWindow(privateSession?: Electron.Session | null): BrowserWindow;
+  /** The browser window that was in front before `win`, else any other, of `win`'s session: one of its private session if `win` is private, else one not private. */
   previousWindow(win: BrowserWindow): BrowserWindow | undefined;
   /** Show the nth space in `win` (9: the last), or bring the window that shows it to the front. False when there is none. */
   showSpaceByNumber(win: BrowserWindow, n: number): boolean;
@@ -113,8 +113,8 @@ export function copyLink(manager: TabManager, url: string, title: string, markdo
 function moveToNewWindow(manager: TabManager, id?: string) {
   if (!host) return;
   if (manager.getTabsCount() < 2) return manager.showToast('This is the only tab in the window');
-  // A private window's tab goes to a new private window: its page keeps its session.
-  const target = host.managerFor(host.openWindow(manager.isPrivate));
+  // A private window's tab goes to a new private window of the same session: its page keeps it.
+  const target = host.managerFor(host.openWindow(manager.privateSession));
   if (target) manager.moveTabTo(target, id);
 }
 

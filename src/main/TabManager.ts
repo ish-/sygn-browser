@@ -22,7 +22,6 @@ import { watchTabForLifecycle, pageOnScreen, LifecycleCandidate } from './tabLif
 import { archiveTab as storeArchivedTab, ArchivedTab } from './tabArchive';
 import { newTabId, noteTabIds } from './tabIds';
 import { pushClosed, popClosed, reopenClosedWindow, reopenClosedSpace } from './closedTabs';
-import { privateSession } from './privateBrowsing';
 import { keepPageFocused } from './tabKeepAwake';
 import { prepareToast, showToast, toastContents } from './toast';
 import { watchLinkHint, refreshLinkHint, linkHintContents } from './linkHint';
@@ -255,10 +254,16 @@ export class TabManager {
   /** The space this tab set is (spaces.ts): its id, and the name and icon the user gave it. */
   public readonly space: SpaceInfo;
 
-  /** A private window's space: its web pages run in the private session, and it leaves no trace on disk (privateBrowsing.ts). */
+  /** A private window's space: its web pages run in its private session, and it leaves no trace on disk (privateBrowsing.ts). */
   public get isPrivate(): boolean {
     return this.space.private === true;
   }
+
+  /**
+   * A private space's session in memory, made for its window or kept from the private window it
+   * was split off from (privateBrowsing.ts); null for any other space.
+   */
+  public readonly privateSession: Electron.Session | null;
 
   /** A page visited goes into the history, unless the tab is in a private window. */
   private recordVisit(url: string, title: string) {
@@ -266,8 +271,10 @@ export class TabManager {
   }
 
   /** A tab set no window shows yet: attachTo shows it. */
-  constructor(space: SpaceInfo, onStateChange: () => void, historyManager: HistoryManager, getSettings: () => Record<string, any>, initialState?: TabManagerState) {
+  constructor(space: SpaceInfo, onStateChange: () => void, historyManager: HistoryManager, getSettings: () => Record<string, any>, initialState?: TabManagerState, privateSession: Electron.Session | null = null) {
     this.space = space;
+    this.privateSession = space.private ? privateSession : null;
+    if (space.private && !privateSession) throw new Error('Sygn: a private space needs its session');
     this.mainWindow = null;
     this.uiView = null;
     this.onStateChange = onStateChange;
@@ -745,7 +752,7 @@ export class TabManager {
       ...(adopted ? { webContents: adopted } : {}),
       webPreferences: {
         // A private window's web pages run in its session in memory; a popup has its opener's already.
-        ...(this.isPrivate && !isInternal && !adopted ? { session: privateSession() } : {}),
+        ...(this.privateSession && !isInternal && !adopted ? { session: this.privateSession } : {}),
         preload: path.join(__dirname, isInternal ? '../preload/preload-ui.js' : '../preload/preload-tab.js'),
         nodeIntegration: false,
         contextIsolation: true,
@@ -1898,7 +1905,7 @@ export class TabManager {
       spaceId: this.space.id,
       openIndex: this.openOrder.indexOf(id),
       pinnedId: id,
-    }, this.isPrivate);
+    }, this.privateSession);
 
     const view = tab.view;
     // First, so initTabView's 'destroyed' handler leaves the tab alone.
@@ -1948,13 +1955,14 @@ export class TabManager {
    * front. This window shows the tab before it in MRU order, or closes if none is left.
    * `stay` (a tab row dropped on a space in the switcher, main.ts): an open switcher stays open,
    * this window opens browser://home rather than closing, and the target's window, if one shows
-   * it, is not focused. False if there is nothing to move, and between a private window and
-   * another: the page's session is the private one or the default one (privateBrowsing.ts).
+   * it, is not focused. False if there is nothing to move, and between spaces of different
+   * sessions: a private window and another, or two private windows (privateBrowsing.ts). A page
+   * keeps its session.
    */
   public moveTabTo(target: TabManager, id: string | null = this.activeTabId, stay = false): boolean {
     const tab = id ? this.tabs.get(id) : undefined;
     if (!id || !tab || target === this || target.mainWindow?.isDestroyed()) return false;
-    if (target.isPrivate !== this.isPrivate) return false;
+    if (target.privateSession !== this.privateSession) return false;
     const wasActive = id === this.activeTabId;
     const keepUi = stay && this.currentMode === 'tab-switcher';
     // Find, Go to Heading and the sign-in prompt hold the active tab's page.
@@ -2048,7 +2056,7 @@ export class TabManager {
       ...this.sessionHistory(tab),
       spaceId: this.space.id,
       openIndex: this.openOrder.indexOf(id),
-    }, this.isPrivate);
+    }, this.privateSession);
 
     this.tabs.delete(id);
     // Tabs it opened now count as opened by its opener, as in Chrome.
@@ -2110,8 +2118,8 @@ export class TabManager {
    * open in this window. A closed window opens again as a window (main.ts). False with nothing closed.
    */
   public reopenClosedTab(): boolean {
-    // A private window's own closed tabs (closedTabs.ts keeps them in memory), never the others'.
-    const closed = popClosed(this.isPrivate);
+    // A private window's own session's closed tabs (closedTabs.ts keeps them in memory), never the others'.
+    const closed = popClosed(this.privateSession);
     if (!closed) return false;
     if (closed.kind === 'window') {
       reopenClosedWindow(closed);

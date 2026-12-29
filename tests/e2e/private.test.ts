@@ -1,6 +1,6 @@
 /**
- * Private windows (⌘⇧N, src/main/privateBrowsing.ts, docs/architecture/private-windows.md): their
- * pages run in a session of their own kept in memory, and nothing of them reaches the profile.
+ * Private windows (⌘⇧N, src/main/privateBrowsing.ts, docs/architecture/private-windows.md): each
+ * one's pages run in a session of its own kept in memory, and nothing of them reaches the profile.
  */
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
@@ -40,6 +40,11 @@ async function newPrivateWindow(app: App): Promise<number> {
   await app.eval((ctx) => ctx.hotkey('window.newPrivate'));
   await app.waitFor((ctx, n) => !!ctx.windows()[n] && !ctx.overlay(n).isLoading() && ctx.activeId(n) !== null, { what: 'the private window' }, before);
   return before;
+}
+
+/** The index of the window that holds tab `id` now (indices shift as windows close). */
+function windowOf(app: App, id: string): Promise<number> {
+  return app.eval((ctx, id) => ctx.windows().findIndex((_w, i) => ctx.state(i).tabs.some((t) => t.id === id)), id);
 }
 
 /** Runs `fn` in the page of tab `id` of window `i`, with a user gesture. */
@@ -112,17 +117,27 @@ describe('a private window', () => {
     assert.ok(!saved.includes(MARK), 'session.json');
     assert.equal(app.readProfileJson('session.json').windows.length, 1);
 
-    // The last private window closes: its space goes, and its session's data
-    await app.eval((ctx, w) => ctx.win(w).close(), w);
-    await app.waitFor((ctx) => ctx.windows().length === 1);
-    assert.equal(await app.eval(() => (globalThis as any).__sygnE2E.spaces().some((s: any) => s.isPrivate)), false, 'its space went');
-    await app.waitFor(async () => (await (globalThis as any).__privateSession.cookies.get({})).length === 0, { what: 'the private session cleared' });
-    // The next private window has a new session, empty
+    // A second private window: a session of its own, apart from the first's, and its own closed tabs
     const w2 = await newPrivateWindow(app);
-    const again = await app.openTab(server.url('/page'), w2);
-    assert.equal(await app.eval((ctx, w2, again) => ctx.wc(again, w2)!.session === (globalThis as any).__privateSession, w2, again), false);
-    assert.deepEqual(await inTab(app, w2, again, () => ({ cookie: document.cookie, stored: localStorage.getItem('k') })), { cookie: '', stored: null });
-    assert.equal(await app.eval((ctx, w2) => ctx.mgr(w2).reopenClosedTab(), w2), false, 'its closed tabs went with the last window');
+    const other = await app.openTab(server.url('/page'), w2);
+    assert.equal(await app.eval((ctx, w2, other) => ctx.wc(other, w2)!.session === (globalThis as any).__privateSession, w2, other), false);
+    assert.deepEqual(await inTab(app, w2, other, () => ({ cookie: document.cookie, stored: localStorage.getItem('k') })), { cookie: '', stored: null });
+    await inTab(app, w2, other, () => { document.cookie = 'second=1; max-age=99999'; });
+    assert.ok(!(await inTab(app, w, back, () => document.cookie)).includes('second'), 'the first does not see the second\'s cookie');
+    await app.eval((ctx, w, back) => ctx.mgr(w).closeTab(back), w, back);
+    assert.equal(await app.eval((ctx, w2) => ctx.mgr(w2).reopenClosedTab(), w2), false, 'not on the first\'s stack');
+
+    // The first closes: its space goes, and its session's data; the second keeps its own
+    await app.eval((ctx, w) => ctx.win(w).close(), w);
+    await app.waitFor((ctx) => ctx.windows().length === 2);
+    assert.equal(await app.eval(() => (globalThis as any).__sygnE2E.spaces().filter((s: any) => s.isPrivate).length), 1, 'its space went');
+    await app.waitFor(async () => (await (globalThis as any).__privateSession.cookies.get({})).length === 0, { what: 'the private session cleared' });
+    assert.equal(await inTab(app, await windowOf(app, other), other, () => document.cookie), 'second=1');
+    // The next private window has a new session, empty
+    const w3 = await newPrivateWindow(app);
+    const again = await app.openTab(server.url('/page'), w3);
+    assert.equal(await app.eval((ctx, w3, again) => ctx.wc(again, w3)!.session === (globalThis as any).__privateSession, w3, again), false);
+    assert.deepEqual(await inTab(app, w3, again, () => ({ cookie: document.cookie, stored: localStorage.getItem('k') })), { cookie: '', stored: null });
 
     // Nothing of the private pages in any file of the profile once the app has quit
     app.keepProfile = true;
@@ -136,7 +151,7 @@ describe('a private window', () => {
     }
   });
 
-  test('shows no other space, its tabs move only between private windows, and agents get none', async () => {
+  test('shows no other space, its tabs move only between the windows of its session, and agents get none', async () => {
     const app = await start();
     const normal = await app.openTab(server.url('/page'));
     const w = await newPrivateWindow(app);
@@ -150,15 +165,24 @@ describe('a private window', () => {
 
     assert.equal(await app.eval((ctx, w, priv) => ctx.mgr(w).moveTabTo(ctx.mgr(0), priv), w, priv), false);
     assert.equal(await app.eval((ctx, w, normal) => ctx.mgr(0).moveTabTo(ctx.mgr(w), normal), w, normal), false);
+    // Nor to another private window: that one has another session
+    const w2 = await newPrivateWindow(app);
+    assert.equal(await app.eval((ctx, w, w2, priv) => ctx.mgr(w).moveTabTo(ctx.mgr(w2), priv), w, w2, priv), false);
 
-    // Move to New Window: a private window, the page with it
+    // Move to New Window: a private window of the same session, the page with it
+    await inTab(app, w, priv, () => { document.cookie = 'kept=1'; });
     await app.eval((ctx, w) => ctx.hotkey('tab.moveToNewWindow', w), w);
-    await app.waitFor((ctx) => ctx.windows().length === 3, { what: 'the new window' });
-    const moved = await app.eval((ctx, priv) => {
-      const i = ctx.windows().findIndex((_w, i) => ctx.state(i).tabs.some((t) => t.id === priv));
-      return { private: ctx.mgr(i).isPrivate, persistent: ctx.wc(priv, i)!.session.isPersistent() };
-    }, priv);
-    assert.deepEqual(moved, { private: true, persistent: false });
+    await app.waitFor((ctx) => ctx.windows().length === 4, { what: 'the new window' });
+    const i = await windowOf(app, priv);
+    const moved = await app.eval((ctx, i, w, priv) => ({
+      private: ctx.mgr(i).isPrivate,
+      sameSession: ctx.mgr(i).privateSession === ctx.mgr(w).privateSession && ctx.wc(priv, i)!.session === ctx.mgr(w).privateSession,
+    }), i, w, priv);
+    assert.deepEqual(moved, { private: true, sameSession: true });
+    // and back: that window closes, the session lasts while a window of it is open
+    assert.equal(await app.eval((ctx, i, w, priv) => ctx.mgr(i).moveTabTo(ctx.mgr(w), priv), i, w, priv), true);
+    await app.waitFor((ctx) => ctx.windows().length === 3, { what: 'the emptied window to close' });
+    assert.equal(await inTab(app, w, priv, () => document.cookie), 'kept=1');
 
     await app.eval((ctx, w) => ctx.hotkey('agent.shareTab', w), w);
     await app.waitForToast('not shared with agents', w);

@@ -51,7 +51,7 @@ import { setupPasskeyRequests } from './passkeyRequests';
 import { setupLoadErrors, clearCertExceptions, forgetPrivateCertExceptions } from './loadErrors';
 import { writeFileAtomic } from './writeFileAtomic';
 import { loadClosedTabs, onReopenWindow, onReopenSpace, pushClosed, flushClosedTabs, clearClosedTabs, clearPrivateClosedTabs } from './closedTabs';
-import { currentPrivateSession, endPrivateSession, isPrivatePage, onPrivateSession, onPrivateSessionEnd } from './privateBrowsing';
+import { endPrivateSession, livePrivateSessions, newPrivateSession, onPrivateSession, onPrivateSessionEnd } from './privateBrowsing';
 import { migrateSearchSettings, normalizeSearchSettings, searchEnginesInfo } from './searchEngines';
 import { setupSearchSuggest } from './searchSuggest';
 import { SEARCH_DEFAULTS, defaultEngine } from '../shared/searchEngines';
@@ -232,11 +232,10 @@ function blockImages(
 
 /**
  * (Re)register webRequest listeners to match the current settings, on the default session and on
- * the private windows' (privateBrowsing.ts), which has no extensions to lose. Affects pages loaded afterwards.
+ * the private windows' (privateBrowsing.ts), which have no extensions to lose. Affects pages loaded afterwards.
  */
 function syncWebRequestHandlers() {
-  for (const ses of [session.defaultSession, currentPrivateSession()]) {
-    if (!ses) continue;
+  for (const ses of [session.defaultSession, ...livePrivateSessions()]) {
     const { webRequest } = ses;
     webRequest.onBeforeSendHeaders(browserSettings.doNotTrack ? addPrivacyHeaders : null);
     webRequest.onHeadersReceived(browserSettings.blockThirdPartyCookies ? stripThirdPartyCookies : null);
@@ -615,10 +614,13 @@ function makeSpace(state?: TabManagerState & Partial<SpaceInfo>): TabManager {
  */
 const PRIVATE_SPACE_COLOR = '#3f3366';
 
-/** A private window's space (privateBrowsing.ts): never saved, never shown in another window. */
-function makePrivateSpace(state?: TabManagerState): TabManager {
+/**
+ * A private window's space (privateBrowsing.ts): never saved, never shown in another window. In a
+ * new private session, or in `ses`, that of the private window it is split off from.
+ */
+function makePrivateSpace(state?: TabManagerState, ses: Electron.Session = newPrivateSession()): TabManager {
   const info: SpaceInfo = { id: newSpaceId(), private: true, icon: '🕶️', color: PRIVATE_SPACE_COLOR };
-  const space = new TabManager(info, debouncedSaveSession, historyManager, () => browserSettings, state);
+  const space = new TabManager(info, debouncedSaveSession, historyManager, () => browserSettings, state, ses);
   addSpace(space);
   return space;
 }
@@ -698,8 +700,8 @@ function showSpace(win: BrowserWindow, space: TabManager) {
   spacesChanged();
 }
 
-/** A new browser window showing `space`, by default a new unnamed one, or with `private` a new private one. */
-function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rectangle>; titleBar?: unknown; private?: boolean } = {}) {
+/** A new browser window showing `space`, by default a new unnamed one; a private one for a private space (makePrivateSpace). */
+function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rectangle>; titleBar?: unknown } = {}) {
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
 
   const mainWindow = new BrowserWindow({
@@ -740,9 +742,9 @@ function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rect
     console.log(`[UI Renderer] ${message} (line ${lineNumber})`);
   });
 
-  const space = opts.space ?? (opts.private ? makePrivateSpace() : makeSpace());
+  const space = opts.space ?? makeSpace();
   // A private window shows its own space for as long as it is open (showSpace).
-  const privateWindow = space.isPrivate;
+  const privateSession = space.privateSession;
   space.attachTo(mainWindow, uiView);
   windowManagers.set(mainWindow.id, space);
   windowOverlays.set(mainWindow.id, uiView);
@@ -799,8 +801,8 @@ function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rect
     if (overlay && !overlay.isDestroyed()) overlay.close();
     windowOverlays.delete(windowId);
     windowFocusOrder = windowFocusOrder.filter(id => id !== windowId);
-    // The last private window: its session's data goes. At quit it goes with the process.
-    if (privateWindow && !isQuitting && !allSpaces().some(s => s.isPrivate)) void endPrivateSession();
+    // The last window of a private session: the session's data goes. At quit it goes with the process.
+    if (privateSession && !isQuitting && !allSpaces().some(s => s.privateSession === privateSession)) void endPrivateSession(privateSession);
     if (windowManagers.size === 0 && !isQuitting) {
       if (process.platform !== 'darwin') {
         app.quit();
@@ -811,9 +813,9 @@ function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rect
   return mainWindow;
 }
 
-/** Open a window with the given URLs as tabs (chrome.windows.create, Open Link in New Window); with `isPrivate`, a private one. */
-function createWindowWithUrls(urls: string[], bounds: Partial<Electron.Rectangle> = {}, isPrivate = false) {
-  if (urls.length === 0) return createWindow({ private: isPrivate });
+/** Open a window with the given URLs as tabs (chrome.windows.create, Open Link in New Window); with `privateSession`, a private one in that session. */
+function createWindowWithUrls(urls: string[], bounds: Partial<Electron.Rectangle> = {}, privateSession: Electron.Session | null = null) {
+  if (urls.length === 0) return createWindow(privateSession ? { space: makePrivateSpace(undefined, privateSession) } : {});
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
   const tabs = urls.map((url) => ({ id: newTabId(), url, title: url }));
   const state: TabManagerState = {
@@ -823,7 +825,7 @@ function createWindowWithUrls(urls: string[], bounds: Partial<Electron.Rectangle
     activeTabId: tabs[0].id,
   };
   return createWindow({
-    space: isPrivate ? makePrivateSpace(state) : makeSpace(state),
+    space: privateSession ? makePrivateSpace(state, privateSession) : makeSpace(state),
     bounds: {
       x: bounds.x ?? Math.floor(width * 0.1),
       y: bounds.y ?? Math.floor(height * 0.1),
@@ -1677,18 +1679,18 @@ app.whenReady().then(async () => {
   setupCommands({
     managerFor: (win) => windowManagers.get(win.id),
     createWindow: () => createWindow(),
-    createPrivateWindow: () => createWindow({ private: true }),
-    openWindow: (isPrivate) => createWindow({ private: isPrivate }),
+    createPrivateWindow: () => createWindow({ space: makePrivateSpace() }),
+    openWindow: (privateSession) => createWindow(privateSession ? { space: makePrivateSpace(undefined, privateSession) } : {}),
     showSpaceByNumber: (win, n) => {
       const space = spaceByNumber(n);
       if (space) showSpace(win, space);
       return !!space;
     },
     newSpace: (win) => newSpaceIn(win),
-    // Of the same kind: a tab moves between private windows, or between the others.
+    // Of the same session: a tab moves between the windows of one private session, or between the others.
     previousWindow: (win) => {
-      const isPrivate = !!windowManagers.get(win.id)?.isPrivate;
-      const id = [...windowFocusOrder, ...windowManagers.keys()].find(id => id !== win.id && windowManagers.has(id) && !!windowManagers.get(id)?.isPrivate === isPrivate);
+      const ses = windowManagers.get(win.id)?.privateSession ?? null;
+      const id = [...windowFocusOrder, ...windowManagers.keys()].find(id => id !== win.id && windowManagers.has(id) && (windowManagers.get(id)?.privateSession ?? null) === ses);
       return id === undefined ? undefined : BrowserWindow.fromId(id) ?? undefined;
     },
     toggleSetting,
@@ -1697,8 +1699,8 @@ app.whenReady().then(async () => {
   });
   // A page's right-click: Open Link in New Window, Search … for Image with the default engine, Translate
   setupContextMenu({
-    // From a private window's page, a private window
-    openInNewWindow: (url, from) => createWindowWithUrls([url], {}, isPrivatePage(from)),
+    // From a private window's page, a private window in its session
+    openInNewWindow: (url, from) => createWindowWithUrls([url], {}, allSpaces().find(s => s.hasTabWebContents(from.id))?.privateSession),
     searchEngine: () => defaultEngine(browserSettings.searchEngines, browserSettings.defaultSearchEngine),
     translateTarget: () => translateTarget(browserSettings.translateTarget, app.getPreferredSystemLanguages()),
     translateLanguageShown: () => browserSettings.translateLanguageShown === true,
@@ -1708,14 +1710,14 @@ app.whenReady().then(async () => {
   loadKeyBindings(keyBindingsChanged);
   setupMenu();
   syncWebRequestHandlers();
-  // Private windows (privateBrowsing.ts): their session gets the same listeners as it is made, and
-  // what they left in memory goes once the last of them closes.
+  // Private windows (privateBrowsing.ts): each session gets the same listeners as it is made, and
+  // what its windows left in memory goes once the last of them closes.
   onPrivateSession(() => syncWebRequestHandlers());
-  onPrivateSessionEnd(() => {
-    forgetPrivatePermissions();
-    forgetPrivateDownloads();
-    forgetPrivateCertExceptions();
-    clearPrivateClosedTabs();
+  onPrivateSessionEnd((ses) => {
+    forgetPrivatePermissions(ses);
+    forgetPrivateDownloads(ses);
+    forgetPrivateCertExceptions(ses);
+    clearPrivateClosedTabs(ses);
   });
   // Save paths and the list on browser://downloads, see downloads.ts
   setupDownloads({

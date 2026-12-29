@@ -1,4 +1,4 @@
-import { app, type BrowserWindow } from 'electron';
+import { app, type BrowserWindow, type Session } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { writeFileAtomic } from './writeFileAtomic';
@@ -50,11 +50,12 @@ export type ClosedEntry = ClosedTab | ClosedWindow | ClosedSpace;
 
 let stack: ClosedEntry[] | null = null;
 /**
- * The tabs closed in private windows (privateBrowsing.ts), which ⌘⇧T reopens there: in memory only,
- * never in the file, emptied when the last private window closes. A private window closing
- * records nothing: its tabs' session is gone with it once it was the last.
+ * The tabs closed in private windows (privateBrowsing.ts), a stack per private session, which ⌘⇧T
+ * reopens in that session's windows only: in memory, never in the file, dropped when the last
+ * window of the session closes. A private window closing records nothing: its tabs' session is
+ * gone with it once it was the last.
  */
-let privateStack: ClosedTab[] = [];
+const privateStacks = new Map<Session, ClosedTab[]>();
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let reopenWindow: ((entry: ClosedWindow) => void) | null = null;
 let reopenSpace: ((entry: ClosedSpace, win: BrowserWindow | null) => void) | null = null;
@@ -118,11 +119,14 @@ export function onReopenSpace(open: (entry: ClosedSpace, win: BrowserWindow | nu
   reopenSpace = open;
 }
 
-export function pushClosed(entry: ClosedEntry, isPrivate = false): void {
-  if (isPrivate) {
+/** Onto ⌘⇧T's stack; with `privateSession`, onto that private session's own. */
+export function pushClosed(entry: ClosedEntry, privateSession: Session | null = null): void {
+  if (privateSession) {
     if (entry.kind !== 'tab') return;
-    privateStack.push(entry);
-    if (privateStack.length > MAX_ENTRIES) privateStack.shift();
+    const stack = privateStacks.get(privateSession) ?? [];
+    privateStacks.set(privateSession, stack);
+    stack.push(entry);
+    if (stack.length > MAX_ENTRIES) stack.shift();
     return;
   }
   const list = load();
@@ -132,9 +136,9 @@ export function pushClosed(entry: ClosedEntry, isPrivate = false): void {
   saveSoon();
 }
 
-/** The newest entry, taken off the stack; with `isPrivate`, off the private windows' own. */
-export function popClosed(isPrivate = false): ClosedEntry | undefined {
-  if (isPrivate) return privateStack.pop();
+/** The newest entry, taken off the stack; with `privateSession`, off that private session's own. */
+export function popClosed(privateSession: Session | null = null): ClosedEntry | undefined {
+  if (privateSession) return privateStacks.get(privateSession)?.pop();
   const entry = load().pop();
   if (entry) saveSoon();
   return entry;
@@ -157,9 +161,9 @@ export function flushClosedTabs(): void {
   if (saveTimer) save();
 }
 
-/** The last private window closed (privateBrowsing.ts). */
-export function clearPrivateClosedTabs(): void {
-  privateStack = [];
+/** The last window of a private session closed (privateBrowsing.ts). */
+export function clearPrivateClosedTabs(privateSession: Session): void {
+  privateStacks.delete(privateSession);
 }
 
 /** "Clear all browsing data" and clearDataOnExit: addresses and form contents. */
