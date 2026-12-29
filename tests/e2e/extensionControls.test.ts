@@ -1,7 +1,7 @@
 /**
  * What browser://extensions lets the user set for an extension (docs/EXTENSIONS.md): its
  * Auto-update choice, its shortcuts, its permissions, search results pages, sites for a day and
- * the Ask mode. A probe MV3 extension with a key (so it loads as an installed one), asking for
+ * the Ask mode, file URLs and private windows. A probe MV3 extension with a key (so it loads as an installed one), asking for
  * 127.0.0.1, with a content script there and a command.
  */
 import assert from 'node:assert/strict';
@@ -36,6 +36,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     switch (msg.cmd) {
       case 'storage': await chrome.storage.local.set({ x: 1 }); return (await chrome.storage.local.get('x')).x;
+      case 'stored': return (await chrome.storage.local.get('x')).x ?? null;
       case 'cookies': return Array.isArray(await chrome.cookies.getAll({}));
       case 'notifications': return (await chrome.notifications.getAll()) !== undefined;
       case 'lastCookie': return (await chrome.storage.local.get('lastCookie')).lastCookie ?? null;
@@ -120,9 +121,14 @@ beforeEach(async () => {
 /** browser://extensions, where window.browserAPI has the page's calls. */
 const extensionsPage = () => app.openTab('browser://extensions');
 
-/** Asks the probe's worker, through its content script in tab `tab`. */
-function ask<T = any>(tab: string, msg: Record<string, unknown>): Promise<T> {
-  return app.inTab(tab, (msg) => new Promise((resolve) => {
+/** Runs `fn(...args)` in tab `id` of window `w` (windows go oldest first). */
+function inTabOf<T, A extends unknown[]>(w: number, id: string, fn: (...args: A) => T, ...args: A): Promise<Awaited<T>> {
+  return app.eval((ctx, w, id, src, args) => ctx.wc(id, w)!.executeJavaScript('(' + src + ')(...' + JSON.stringify(args) + ')', true), w, id, String(fn), args) as Promise<Awaited<T>>;
+}
+
+/** Asks the probe's worker, through its content script in tab `tab` (of window `w`). */
+function ask<T = any>(tab: string, msg: Record<string, unknown>, w = 0): Promise<T> {
+  return inTabOf(w, tab, (msg) => new Promise((resolve) => {
     const id = Math.random();
     const timer = setTimeout(() => resolve({ error: 'no answer from the probe' }), 5000);
     addEventListener('message', function on(e) {
@@ -374,4 +380,89 @@ test('File URLs: off by default, allowed on the page; our own pages are out of r
   t = await app.openTab(url);
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(await fileScriptRan(t), false);
+});
+
+/** Opens a private window with ⌘⇧N and waits for it; returns its index (windows go oldest first). */
+async function newPrivateWindow(): Promise<number> {
+  const before = await app.eval((ctx) => ctx.windows().length);
+  await app.eval((ctx) => ctx.hotkey('window.newPrivate'));
+  await app.waitFor((ctx, n) => !!ctx.windows()[n] && !ctx.overlay(n).isLoading() && ctx.activeId(n) !== null, { what: 'the private window' }, before);
+  return before;
+}
+
+async function closeWindow(w: number) {
+  const before = await app.eval((ctx) => ctx.windows().length);
+  await app.eval((ctx, w) => ctx.win(w).close(), w);
+  await app.waitFor((ctx, n) => ctx.windows().length === n, { what: 'the window closed' }, before - 1);
+}
+
+test('Private windows: off by default; allowed, a private window opened after runs a copy of its own, kept on disk until it closes', async () => {
+  const page = await extensionsPage();
+  const allowed = () => app.inTab(page, (id) => (window as any).browserAPI.extensionsInstalled().then((list: any[]) => list.find((e) => e.id === id).privateWindows), probe.id);
+  const setAllowed = (on: boolean) => app.inTab(page, (id, on) => (window as any).browserAPI.extensionsSetPrivateWindows(id, on), probe.id, on);
+  const copyLoaded = (w: number) => app.eval((ctx, w, id) => !!ctx.mgr(w).privateSession.extensions.getExtension(id), w, probe.id);
+  const storagePath = (w: number) => app.eval((ctx, w) => ctx.mgr(w).privateSession.getStoragePath() as string | null, w);
+  const scriptRan = (w: number, t: string) => inTabOf(w, t, () => document.documentElement.dataset.e2eControls === 'ran');
+  const overlayAsks = (w: number) => app.eval((ctx, w) => ctx.overlay(w).executeJavaScript(
+    'Promise.all([window.browserAPI.extensionsPartition(), window.browserAPI.extensionsList().then((l) => l.map((e) => e.id))])', true), w);
+  const stripIcons = (w: number) => app.eval((ctx, w) => ctx.win(w).webContents.executeJavaScript(
+    "(() => { const el = document.getElementById('extension-icons'); return el.hidden ? null : el.children.length; })()", true), w);
+  assert.equal(await allowed(), false);
+
+  // Not allowed: a private window stays in memory, with no copy, no icons and nothing in the overlay
+  // (Not getExtension: a session in memory answers with the default session's registry.)
+  let w = await newPrivateWindow();
+  assert.equal(await storagePath(w), null);
+  let t = await app.openTab(server.url('/p/private-off'), w);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(await scriptRan(w, t), false);
+  assert.deepEqual(await overlayAsks(w), [null, []]);
+  assert.equal(await stripIcons(w), null);
+
+  // Allowed: that window stays as it is, the next one is on disk with a copy
+  await setAllowed(true);
+  assert.equal(await allowed(), true);
+  assert.deepEqual(readJson(path.join(profile, 'extension-permissions.json')), { [probe.id]: { privateWindows: true } });
+  assert.deepEqual(await overlayAsks(w), [null, []], 'a private window in memory gets no copy');
+  await closeWindow(w);
+
+  w = await newPrivateWindow();
+  const dir = await storagePath(w);
+  // (realpath: on macOS the temp folder is reached through a link, /var → /private/var)
+  assert.ok(dir && dir.startsWith(path.join(fs.realpathSync(profile), 'Partitions', 'sygn-private-')), `on disk under Partitions: ${dir}`);
+  await app.poll(() => copyLoaded(w), { what: 'the copy in the private session' });
+  // The profile's copy keeps x = 1; the private copy has storage of its own, empty
+  const normal = await probedTab('private-normal');
+  assert.equal(await ask(normal, { cmd: 'storage' }), 1);
+  t = await app.openTab(server.url('/p/private-on'), w);
+  await app.poll(() => scriptRan(w, t), { what: 'the content script in the private tab' });
+  assert.equal(await ask(t, { cmd: 'stored' }, w), null);
+  assert.equal(await ask(t, { cmd: 'storage' }, w), 1);
+  assert.equal(await ask(normal, { cmd: 'stored' }), 1);
+  // The overlay and the strip of the private window show its copy
+  const [partition, listed] = await overlayAsks(w);
+  assert.match(partition, /^persist:sygn-private-\d+$/);
+  assert.deepEqual(listed, [probe.id]);
+  await app.poll(async () => (await stripIcons(w)) === 1, { what: 'the copy\'s icon in the private window\'s strip' });
+
+  // Taken back: the copy leaves the open private window; given again, it comes back
+  await setAllowed(false);
+  await app.poll(async () => !(await copyLoaded(w)), { what: 'the copy unloaded' });
+  await setAllowed(true);
+  await app.poll(() => copyLoaded(w), { what: 'the copy loaded again' });
+
+  // The last window of the session closes: its folder goes
+  await closeWindow(w);
+  await app.poll(() => !fs.existsSync(dir!), { what: 'the private session\'s folder deleted' });
+
+  // What a crash would leave is deleted at the next start
+  const left = path.join(profile, 'Partitions', 'sygn-private-7');
+  fs.mkdirSync(left, { recursive: true });
+  fs.writeFileSync(path.join(left, 'Cookies'), 'x');
+  app = await app.restart({ args: LAUNCH_ARGS });
+  home = (await app.state()).openOrder[0];
+  assert.equal(fs.existsSync(left), false);
+
+  const again = await extensionsPage();
+  await app.inTab(again, (id) => (window as any).browserAPI.extensionsSetPrivateWindows(id, false), probe.id);
 });

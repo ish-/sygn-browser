@@ -4,7 +4,7 @@ import type { HistoryEntry, OutlineResult } from '@/preload/preload-ui';
 import { CommandId, commandSpec, paletteCommands } from '@/shared/commands';
 import { accelerator as commandKeys } from '@/renderer/keyBindings';
 import { formatAccelerator, isMac } from '@/renderer/components/Hotkeys/hotkeyGroups';
-import { PARTITION, runExtensionAction } from '@/renderer/components/Extensions/extensionActions';
+import { actionsPartition, runExtensionAction } from '@/renderer/components/Extensions/extensionActions';
 import { PAGE_FIELDS, wordIndex, type Ranges } from '@/renderer/search/wordSearch';
 import { pageAddress } from '@/renderer/search/pageAddress';
 import './QuickOpen.css';
@@ -193,7 +193,8 @@ function CommandList(props: { filter: string; anchor: () => { x: number; y: numb
   });
 
   const runExtension = async (id: string) => {
-    const state = await window.browserAction?.getState(PARTITION).catch(() => undefined);
+    const from = await actionsPartition();
+    const state = from ? await window.browserAction?.getState(from).catch(() => undefined) : undefined;
     runExtensionAction(id, state ?? { actions: [] }, props.anchor());
   };
 

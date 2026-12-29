@@ -7,12 +7,12 @@ import { cleanSpaceColor } from '../shared/spaceColors';
 import { addSpace, allSpaces, cleanSpaceIcon, cleanSpaceName, moveSpace, newSpaceId, otherSpacesTabs, readSession, removeSpace, spaceById, spaceByNumber, spaceRows, spaceState, SessionData, SpaceInfo, SpaceState, WindowState } from './spaces';
 import { registerContextMenu, popupListMenu, setupContextMenu } from './contextMenu';
 import { HistoryManager } from './HistoryManager';
-import { setupExtensions, listExtensions, removeExtension, openPopupWindow, extensionsLibrary } from './extensions';
+import { setupExtensions, listExtensions, removeExtension, openPopupWindow, extensionsLibrary, extensionSessionOf, libraryOfWindow } from './extensions';
+import { privateExtensionsPartition, setPrivateWindowsFromPage, setupPrivateExtensions } from './privateExtensions';
 import { setupExtensionCommands, extensionCommandsMenu, extensionKeys, setExtensionShortcut, resetExtensionShortcut } from './extensionCommands';
 import { setupExtensionInstallEvents } from './extensionInstallEvents';
 import { setupExtensionAsk } from './extensionAsk';
 import { appPageUrl, registerAppScheme, serveAppPages } from './appPages';
-import { setupExtensionIconInk, setupExtensionIconPaths } from './extensionIcons';
 import {
   setupExtensionMenu, showExtensionMenu, ensureClickAccess, sendActionClick, clickExtensionAction, setSiteAccessModeFromPage,
   addSiteFromPage, removeSiteFromPage, setPermissionFromPage, setSearchPagesFromPage, setFileAccessFromPage,
@@ -53,7 +53,7 @@ import { setupPasskeyRequests } from './passkeyRequests';
 import { setupLoadErrors, clearCertExceptions, forgetPrivateCertExceptions } from './loadErrors';
 import { writeFileAtomic } from './writeFileAtomic';
 import { loadClosedTabs, onReopenWindow, onReopenSpace, pushClosed, flushClosedTabs, clearClosedTabs, clearPrivateClosedTabs } from './closedTabs';
-import { endPrivateSession, livePrivateSessions, newPrivateSession, onPrivateSession, onPrivateSessionEnd } from './privateBrowsing';
+import { endPrivateSession, livePrivateSessions, newPrivateSession, onPrivateSession, onPrivateSessionEnd, wipePrivatePartitions } from './privateBrowsing';
 import { migrateSearchSettings, normalizeSearchSettings, searchEnginesInfo } from './searchEngines';
 import { setupSearchSuggest } from './searchSuggest';
 import { SEARCH_DEFAULTS, defaultEngine } from '../shared/searchEngines';
@@ -234,7 +234,9 @@ function blockImages(
 
 /**
  * (Re)register webRequest listeners to match the current settings, on the default session and on
- * the private windows' (privateBrowsing.ts), which have no extensions to lose. Affects pages loaded afterwards.
+ * the private windows' (privateBrowsing.ts). Only while a setting asks for one: a listener takes
+ * chrome.webRequest and declarativeNetRequest from the extensions of its session, and a private
+ * session on disk runs copies of some (privateExtensions.ts). Affects pages loaded afterwards.
  */
 function syncWebRequestHandlers() {
   for (const ses of [session.defaultSession, ...livePrivateSessions()]) {
@@ -1335,7 +1337,19 @@ ipcMain.on('show-extensions', (event) => {
   if (win) windowManagers.get(win.id)?.showExtensions();
 });
 
-ipcMain.handle('extensions:list', () => listExtensions());
+// The extensions acting in the sender's window: a private window's copies, or none (privateExtensions.ts)
+const extensionSessionOfSender = (sender: Electron.WebContents) => {
+  const win = BrowserWindow.fromWebContents(sender);
+  return win ? extensionSessionOf(win) : session.defaultSession;
+};
+ipcMain.handle('extensions:list', (event) => listExtensions(extensionSessionOfSender(event.sender)));
+
+// The partition browserAction calls name for the sender's window: '_self', a private window's, or null
+ipcMain.handle('extensions:partition', (event) => {
+  const ses = extensionSessionOfSender(event.sender);
+  if (!ses) return null;
+  return ses === session.defaultSession ? '_self' : privateExtensionsPartition(ses);
+});
 
 ipcMain.on('extensions:open-popup', async (event, extensionId: string, popupPath: string, anchorRect?: Electron.Rectangle, alignment?: string) => {
   const win = BrowserWindow.fromWebContents(event.sender);
@@ -1366,9 +1380,9 @@ ipcMain.on('extensions:menu', (event, extensionId: unknown, anchorRect?: Partial
   showExtensionMenu(win, extensionId, anchor);
 });
 
-ipcMain.handle('extensions:remove', async (_event, id: string) => {
+ipcMain.handle('extensions:remove', async (event, id: string) => {
   await removeExtension(id);
-  return listExtensions();
+  return listExtensions(extensionSessionOfSender(event.sender));
 });
 
 // browser://extensions, see installedExtensions.ts
@@ -1397,6 +1411,12 @@ ipcMain.handle('extensions:add-site', async (_event, id: unknown, input: unknown
 
 ipcMain.handle('extensions:remove-site', async (_event, id: unknown, rule: unknown, kind: unknown) => {
   if (isExtensionId(id) && typeof rule === 'string' && (kind === 'site' || kind === 'day' || kind === 'quit')) await removeSiteFromPage(id, rule, kind);
+  return listInstalledExtensions();
+});
+
+// In private windows, or not (privateExtensions.ts): their copies load or go at once
+ipcMain.handle('extensions:set-private-windows', (_event, id: unknown, allowed: unknown) => {
+  if (isExtensionId(id)) setPrivateWindowsFromPage(id, allowed === true);
   return listInstalledExtensions();
 });
 
@@ -1704,6 +1724,8 @@ function loadSession(windows: boolean) {
 
 app.whenReady().then(async () => {
   serveAppPages();
+  // What private windows with extensions kept on disk and a crash left (privateBrowsing.ts), before any opens
+  wipePrivatePartitions();
   if (process.platform === 'darwin') {
     app.dock?.setIcon(APP_ICON);
     // Without these the About panel says "Electron" with Electron's version
@@ -1820,6 +1842,8 @@ app.whenReady().then(async () => {
     watchInstalledExtensions(() => {
       for (const manager of allSpaces()) manager.sendToInternalPages('extensions:changed');
     });
+    // Copies of the extensions allowed in private windows, in private sessions on disk (privateExtensions.ts)
+    setupPrivateExtensions();
     // Icons hidden from the title bar strip, from an extension's menu or browser://extensions
     setHiddenExtensions(hiddenExtensions());
     watchExtensionVisibility(() => {
@@ -1829,23 +1853,20 @@ app.whenReady().then(async () => {
     // An extension's right-click menu, its site access and the grant of a click (extensionMenu.ts)
     setupExtensionMenu({
       getManager: (win) => windowManagers.get(win.id),
-      library: extensionsLibrary,
+      library: (win) => (win ? libraryOfWindow(win) : extensionsLibrary()),
     });
     // Ask mode: a prompt when the page in front opens on a site an extension wants (extensionAsk.ts)
     setupExtensionAsk({ tabOwner });
     // Rebuilds the menu now and whenever extensions load or unload
     setupExtensionCommands({
       getManager: (win) => windowManagers.get(win.id),
-      library: extensionsLibrary,
+      library: (win) => (win ? libraryOfWindow(win) : extensionsLibrary()),
       onChange: setupMenu,
       ensureClickAccess,
       sendActionClick,
     });
     // chrome.runtime.onInstalled, which Electron never fires
     setupExtensionInstallEvents(extensionsLibrary);
-    // action.setIcon with runtime.getURL() paths, which the library cannot find (extensionIcons.ts)
-    setupExtensionIconPaths(extensionsLibrary);
-    setupExtensionIconInk(extensionsLibrary);
     // Offered on browser://extensions, installed only when asked or after the wait
     setupExtensionUpdates({
       minimumReleaseAgeDays: () => browserSettings.extensionsMinimumReleaseAge,
@@ -1975,6 +1996,8 @@ app.on('before-quit', event => {
 // windowClosing set (discard), so their tabs stay as the session saved them.
 app.on('will-quit', () => {
   for (const space of allSpaces()) space.discard();
+  // No private window's 'closed' ended its session (isQuitting): its folder on disk goes now
+  wipePrivatePartitions();
 });
 
 async function finishBeforeQuit() {

@@ -1,12 +1,13 @@
-import { BaseWindow, BrowserWindow, dialog, session } from 'electron';
+import { BaseWindow, BrowserWindow, dialog, session, type Session } from 'electron';
 import * as path from 'path';
-import { ElectronChromeExtensions } from 'electron-chrome-extensions';
+import { ElectronChromeExtensions, type ChromeExtensionOptions } from 'electron-chrome-extensions';
 import { installChromeWebStore } from 'electron-chrome-web-store';
 import { openExtensionPopup, type PopupAnchorRect } from './extensionPopup';
 import { extensionsDir, uninstallInstalledExtension } from './installedExtensions';
 import { asksForAllSites, prepareOnLoad } from './extensionSiteAccess';
 import { setupExtensionOmnibox } from './extensionOmnibox';
 import { enforceLibraryPermissions } from './extensionPermissions';
+import { setupExtensionIconInk, setupExtensionIconPaths } from './extensionIcons';
 import type { TabManager } from './TabManager';
 
 /**
@@ -15,8 +16,10 @@ import type { TabManager } from './TabManager';
  *
  * Extensions live in the default session, next to every tab and the overlay.
  * The overlay lists their actions in the 'extensions' UI mode (Cmd+Shift+E).
- * Private windows (privateBrowsing.ts) are out of their reach: Electron loads no extension into a
- * session in memory, their tabs are never tracked, and a tab an extension opens goes elsewhere.
+ * Private windows (privateBrowsing.ts) are out of their reach: a tab an extension opens goes
+ * elsewhere. Those allowed in private windows run a copy of their own in a private session on disk,
+ * with a library of its own (startPrivateLibrary, privateExtensions.ts); a private session in memory
+ * has none, and its tabs are never tracked.
  */
 
 export interface ExtensionsHost {
@@ -24,8 +27,8 @@ export interface ExtensionsHost {
   getManager(win: BaseWindow): TabManager | undefined;
   /** The space a tab belongs to (TabManager's tabOwner): extensions keep a hidden space's tabs in the window that showed it last. */
   tabOwner(wc: Electron.WebContents): TabManager | undefined;
-  /** Open a new browser window showing the given URLs as tabs. */
-  createWindow(urls: string[], bounds?: Partial<Electron.Rectangle>): BrowserWindow;
+  /** Open a new browser window showing the given URLs as tabs; with `privateSession`, a private one of that session. */
+  createWindow(urls: string[], bounds?: Partial<Electron.Rectangle>, privateSession?: Session | null): BrowserWindow;
 }
 
 export interface ExtensionInfo {
@@ -47,6 +50,7 @@ interface LibraryPopup {
 export const CHROME_WEB_STORE_URL = 'https://chromewebstore.google.com/';
 
 let extensions: ElectronChromeExtensions | null = null;
+let extensionsHost: ExtensionsHost | null = null;
 
 /**
  * Our own addTab/selectTab calls echo back through the library's selectTab
@@ -98,10 +102,54 @@ async function confirmInstall(details: {
   return { action: response === 0 ? 'allow' : 'deny' };
 }
 
+/** What every session with extensions gets: the library, its checks, crx://, our preload, our popups. */
+function newLibrary(host: ExtensionsHost, options: ChromeExtensionOptions & { session: Session }): ElectronChromeExtensions {
+  const ses = options.session;
+  const library = new ElectronChromeExtensions(options);
+  // cookies, contextMenus, notifications, webNavigation only with their permission, before workers listen
+  enforceLibraryPermissions(library);
+  // action.setIcon with runtime.getURL() paths, which the library cannot find; one-tone icons in the strip's ink (extensionIcons.ts)
+  setupExtensionIconPaths(() => library);
+  setupExtensionIconInk(() => library);
+
+  // Extension icons in the overlay are served from crx://extension-icon/…
+  ElectronChromeExtensions.handleCRXProtocol(ses);
+
+  // `browser` → patched `chrome` in extension contexts (see the preload for why).
+  const compatPreload = path.join(__dirname, '../preload/preload-extension-compat.js');
+  for (const type of ['service-worker', 'frame'] as const) {
+    ses.registerPreloadScript({ id: `sygn-webext-compat-${type}`, type, filePath: compatPreload });
+  }
+
+  // chrome.action.openPopup() from an extension makes the library create its own
+  // popup: frameless, unmovable, closing on blur. Keep it invisible, take its URL
+  // as soon as the page commits (the library shows it on the first layout, which
+  // comes later) and reopen it as a regular window. The overlay does not go
+  // through here: it calls openPopupWindow directly, so the page loads once.
+  // The library then logs ERR_FAILED for the load we cut short; that is expected.
+  library.on('browser-action-popup-created', (popup: LibraryPopup) => {
+    const libraryWindow = popup.browserWindow;
+    const parent = popup.parent ? BrowserWindow.fromId(popup.parent.id) : null;
+    if (!libraryWindow || !parent) return;
+    libraryWindow.setOpacity(0);
+    libraryWindow.webContents.once('did-navigate', (_event, url) => {
+      // Not from inside this webContents' own event.
+      setImmediate(() => {
+        popup.destroy();
+        if (parent.isDestroyed()) return;
+        host.getManager(parent)?.hideUi();
+        openExtensionPopup({ parent, extensionId: popup.extensionId, url, session: ses });
+      });
+    });
+  });
+  return library;
+}
+
 export async function setupExtensions(host: ExtensionsHost): Promise<void> {
   const ses = session.defaultSession;
+  extensionsHost = host;
 
-  extensions = new ElectronChromeExtensions({
+  extensions = newLibrary(host, {
     session: ses,
 
     async createTab(details) {
@@ -139,39 +187,6 @@ export async function setupExtensions(host: ExtensionsHost): Promise<void> {
 
   // chrome.omnibox's calls, before any extension loads: workers call setDefaultSuggestion as they start
   setupExtensionOmnibox(extensions, host);
-  // cookies, contextMenus, notifications, webNavigation only with their permission, before workers listen
-  enforceLibraryPermissions(extensions);
-
-  // Extension icons in the overlay are served from crx://extension-icon/…
-  ElectronChromeExtensions.handleCRXProtocol(ses);
-
-  // `browser` → patched `chrome` in extension contexts (see the preload for why).
-  const compatPreload = path.join(__dirname, '../preload/preload-extension-compat.js');
-  for (const type of ['service-worker', 'frame'] as const) {
-    ses.registerPreloadScript({ id: `sygn-webext-compat-${type}`, type, filePath: compatPreload });
-  }
-
-  // chrome.action.openPopup() from an extension makes the library create its own
-  // popup: frameless, unmovable, closing on blur. Keep it invisible, take its URL
-  // as soon as the page commits (the library shows it on the first layout, which
-  // comes later) and reopen it as a regular window. The overlay does not go
-  // through here: it calls openPopupWindow directly, so the page loads once.
-  // The library then logs ERR_FAILED for the load we cut short; that is expected.
-  extensions.on('browser-action-popup-created', (popup: LibraryPopup) => {
-    const libraryWindow = popup.browserWindow;
-    const parent = popup.parent ? BrowserWindow.fromId(popup.parent.id) : null;
-    if (!libraryWindow || !parent) return;
-    libraryWindow.setOpacity(0);
-    libraryWindow.webContents.once('did-navigate', (_event, url) => {
-      // Not from inside this webContents' own event.
-      setImmediate(() => {
-        popup.destroy();
-        if (parent.isDestroyed()) return;
-        host.getManager(parent)?.hideUi();
-        openExtensionPopup({ parent, extensionId: popup.extensionId, url });
-      });
-    });
-  });
 
   // Before anything loads: every load gets the manifest its site access gives it (extensionSiteAccess.ts)
   prepareOnLoad(ses.extensions, extensionsDir());
@@ -192,6 +207,66 @@ export async function setupExtensions(host: ExtensionsHost): Promise<void> {
 }
 
 /**
+ * The library of a private session on disk, for the copies of the extensions allowed there
+ * (privateExtensions.ts). Its chrome.tabs and chrome.windows know that session's windows alone, and
+ * a tab or window its extensions open is one of that session. No chrome.omnibox: the omnibar asks
+ * the default session's extensions.
+ */
+export function startPrivateLibrary(ses: Session): ElectronChromeExtensions | null {
+  const host = extensionsHost;
+  if (!host) return null;
+  const ofSession = (win: BrowserWindow | null | undefined): win is BrowserWindow =>
+    !!win && !win.isDestroyed() && host.getManager(win)?.privateSession === ses;
+  return newLibrary(host, {
+    session: ses,
+
+    async createTab(details) {
+      const byId = typeof details.windowId === 'number' ? BrowserWindow.fromId(details.windowId) : null;
+      const win = [byId, BrowserWindow.getFocusedWindow(), ...BrowserWindow.getAllWindows()].find(ofSession);
+      if (!win) throw new Error('Sygn: no private window of this session is open');
+      // Not browser://home: our pages run in the default session, which this library cannot track
+      const wc = host.getManager(win)?.openTabForExtension(details.url || 'about:blank', details.active !== false);
+      if (!wc || wc.session !== ses) throw new Error('Sygn: could not create tab');
+      return [wc, win];
+    },
+
+    selectTab(wc, win) {
+      if (syncDepth > 0) return;
+      (host.tabOwner(wc) ?? host.getManager(win))?.switchToTabByWebContentsId(wc.id);
+    },
+
+    removeTab(wc, win) {
+      (host.tabOwner(wc) ?? host.getManager(win))?.closeTabByWebContentsId(wc.id);
+    },
+
+    async createWindow(details) {
+      const urls = details.url ? (Array.isArray(details.url) ? details.url : [details.url]) : [];
+      return host.createWindow(urls, { x: details.left, y: details.top, width: details.width, height: details.height }, ses);
+    },
+
+    removeWindow(win) {
+      if (!win.isDestroyed()) win.close();
+    },
+  });
+}
+
+/**
+ * The session whose extensions act in `win`: the default one, that of a private window on disk
+ * (with its own copies, privateExtensions.ts), or null for a private window in memory, which has none.
+ */
+export function extensionSessionOf(win: BrowserWindow): Session | null {
+  const privateSession = extensionsHost?.getManager(win)?.privateSession;
+  if (!privateSession) return session.defaultSession;
+  return ElectronChromeExtensions.fromSession(privateSession) ? privateSession : null;
+}
+
+/** The library acting in `win` (extensionSessionOf), for what its public API does not cover. */
+export function libraryOfWindow(win: BrowserWindow): unknown {
+  const ses = extensionSessionOf(win);
+  return ses ? ElectronChromeExtensions.fromSession(ses) ?? null : null;
+}
+
+/**
  * Open an extension's action popup as a window (overlay → Enter).
  * `popupPath` is the action's popup for the active tab, as browserAction state
  * reports it; resolved like the library's getPopupUrl, and only ever to a page
@@ -204,7 +279,8 @@ export function openPopupWindow(
   anchorRect?: PopupAnchorRect,
   alignment?: string,
 ): boolean {
-  if (!session.defaultSession.extensions.getExtension(extensionId)) return false;
+  const ses = extensionSessionOf(parent);
+  if (!ses?.extensions.getExtension(extensionId)) return false;
   const origin = `chrome-extension://${extensionId}`;
   let url: URL;
   try {
@@ -214,7 +290,7 @@ export function openPopupWindow(
   }
   // URL.origin is "null" for non-special schemes, so compare the parts.
   if (url.protocol !== 'chrome-extension:' || url.host !== extensionId) return false;
-  openExtensionPopup({ parent, extensionId, url: url.href, anchorRect, alignment });
+  openExtensionPopup({ parent, extensionId, url: url.href, anchorRect, alignment, session: ses });
   return true;
 }
 
@@ -223,11 +299,16 @@ export function extensionsLibrary(): unknown {
   return extensions;
 }
 
-/** Make a tab's webContents visible to chrome.tabs / chrome.windows. */
+/** The library of the session `wc` runs in, if extensions run there (none in a private session in memory). */
+function libraryOf(wc: Electron.WebContents): ElectronChromeExtensions | undefined {
+  return wc.isDestroyed() ? undefined : ElectronChromeExtensions.fromSession(wc.session);
+}
+
+/** Make a tab's webContents visible to chrome.tabs / chrome.windows, those of its session's library. */
 export function trackTab(wc: Electron.WebContents, win: BaseWindow) {
-  // The library throws for a page of another session (a private window's, privateBrowsing.ts).
-  if (!extensions || wc.isDestroyed() || wc.session !== session.defaultSession) return;
-  syncing(() => extensions!.addTab(wc, win));
+  // The library throws for a page of another session than its own.
+  const library = libraryOf(wc);
+  if (library) syncing(() => library.addTab(wc, win));
 }
 
 /**
@@ -238,7 +319,7 @@ export function trackTab(wc: Electron.WebContents, win: BaseWindow) {
  * chrome.tabs and chrome.webNavigation for it would then come twice.
  */
 export function moveTrackedTab(wc: Electron.WebContents, win: BaseWindow) {
-  const store = (extensions as unknown as { ctx?: { store?: LibraryStore } } | null)?.ctx?.store;
+  const store = (libraryOf(wc) as unknown as { ctx?: { store?: LibraryStore } } | undefined)?.ctx?.store;
   if (!store?.tabs.has(wc)) return;
   store.tabToWindow.set(wc, win);
   store.addWindow(win);
@@ -253,23 +334,26 @@ interface LibraryStore {
 
 /** Tell extensions which tab is now active in its window. */
 export function markActiveTab(wc: Electron.WebContents) {
-  if (!extensions || wc.isDestroyed() || wc.session !== session.defaultSession) return;
-  syncing(() => extensions!.selectTab(wc));
+  const library = libraryOf(wc);
+  if (library) syncing(() => library.selectTab(wc));
 }
 
 /** chrome.contextMenus items for a right-click in a tab. */
 export function getExtensionContextMenuItems(wc: Electron.WebContents, params: Electron.ContextMenuParams): Electron.MenuItem[] {
-  if (!extensions) return [];
+  const library = libraryOf(wc);
+  if (!library) return [];
   try {
-    return extensions.getContextMenuItems(wc, params);
+    return library.getContextMenuItems(wc, params);
   } catch {
     // The library throws for webContents it does not track (e.g. the overlay).
     return [];
   }
 }
 
-export function listExtensions(): ExtensionInfo[] {
-  return session.defaultSession.extensions.getAllExtensions().map((ext) => {
+/** The extensions loaded in `ses` (extensionSessionOf a window); none for null, a private window in memory. */
+export function listExtensions(ses: Session | null = session.defaultSession): ExtensionInfo[] {
+  if (!ses) return [];
+  return ses.extensions.getAllExtensions().map((ext) => {
     const manifest = ext.manifest as { action?: unknown; browser_action?: unknown };
     return {
       id: ext.id,

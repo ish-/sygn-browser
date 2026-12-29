@@ -503,6 +503,23 @@ function ExtensionCard(props: {
             )}
           </Show>
 
+          {/* Chrome's "Allow in Incognito", off by default (src/main/privateExtensions.ts) */}
+          <dt>Private windows</dt>
+          <dd>
+            <label
+              class="ExtensionsPage__check"
+              title="A copy of it runs there, with storage of its own that starts empty. While one is allowed, private windows keep their data on disk until they close; one already open in memory stays without extensions"
+            >
+              <input
+                type="checkbox"
+                checked={e().privateWindows}
+                disabled={busy()}
+                onChange={(ev) => void run(() => window.browserAPI.extensionsSetPrivateWindows(e().id, ev.currentTarget.checked))}
+              />
+              Allow in private windows
+            </label>
+          </dd>
+
           {/* Chrome's "Allow access to file URLs", off by default (src/main/extensionPermissions.ts) */}
           <Show when={e().fileAccess}>
             {(fileAccess) => (

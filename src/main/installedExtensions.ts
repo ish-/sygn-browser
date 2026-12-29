@@ -7,7 +7,9 @@ import { extensionShortcuts, forgetExtensionShortcuts, type ExtensionShortcut } 
 import { localizer, readJson } from './extensionLocale';
 import { contentScriptsReachSearchPages, forgetSiteAccess, originalManifest, prepareManifest, siteAccessDetails, type SiteAccessDetails } from './extensionSiteAccess';
 import { forgetExtensionVisibility, isExtensionHidden } from './extensionVisibility';
-import { apiPermissions, asksForFileUrls, fileAccessAllowed, forgetExtensionPermissions, revokedPermissions, searchPagesAllowed } from './extensionPermissions';
+import {
+  apiPermissions, asksForFileUrls, fileAccessAllowed, forgetExtensionPermissions, privateWindowsAllowed, revokedPermissions, searchPagesAllowed,
+} from './extensionPermissions';
 
 export type { ExtensionShortcut };
 
@@ -47,6 +49,8 @@ export interface ExtensionDetails {
   searchPages: 'closed' | 'allowed' | null;
   /** Whether it may read file:// URLs; null when it asks for none (extensionPermissions.ts). */
   fileAccess: 'off' | 'on' | null;
+  /** It runs in private windows, a copy of its own (privateExtensions.ts). */
+  privateWindows: boolean;
   /** Has a toolbar action (an icon in the title bar strip). */
   hasAction: boolean;
   /** Its icon is left out of the title bar strip (extensionVisibility.ts). */
@@ -187,6 +191,7 @@ function describe(id: string, dir: string, manifest: Manifest, enabled: boolean,
     siteAccess: siteAccessDetails(id, published),
     searchPages: contentScriptsReachSearchPages(published) ? (searchPagesAllowed(id) ? 'allowed' : 'closed') : null,
     fileAccess: asksForFileUrls(published) ? (fileAccessAllowed(id) ? 'on' : 'off') : null,
+    privateWindows: privateWindowsAllowed(id),
     hasAction: Boolean(manifest.action || manifest.browser_action || manifest.page_action),
     hidden: isExtensionHidden(id),
     hasOptions: Boolean(manifest.options_ui?.page || manifest.options_page),

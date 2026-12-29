@@ -2,7 +2,7 @@ import { createSignal, createMemo, createEffect, onMount, onCleanup, For, Show }
 import { Dynamic } from 'solid-js/web';
 import { Puzzle, SlidersHorizontal, Store } from 'lucide-solid';
 import type { BrowserActionState, ExtensionActionState, ExtensionInfo } from '../../../preload/preload-ui';
-import { PARTITION, actionValue, runExtensionAction } from './extensionActions';
+import { actionValue, actionsPartition, runExtensionAction } from './extensionActions';
 import { isRemoveRowKey, removeRowAccelerator } from '@/shared/commands';
 import { formatAccelerator, isMac } from '@/renderer/components/Hotkeys/hotkeyGroups';
 import './Extensions.css';
@@ -22,8 +22,8 @@ type Row =
   | { kind: 'extension'; ext: ExtensionInfo; action?: ExtensionActionState }
   | { kind: 'link'; link: keyof typeof LINKS };
 
-function iconUrl(id: string, tabId: number | undefined, modified?: number) {
-  const params = new URLSearchParams({ tabId: `${tabId ?? -1}`, partition: PARTITION });
+function iconUrl(partition: string, id: string, tabId: number | undefined, modified?: number) {
+  const params = new URLSearchParams({ tabId: `${tabId ?? -1}`, partition });
   if (modified) params.append('t', `${modified}`);
   return `crx://extension-icon/${id}/32/2?${params}`;
 }
@@ -35,6 +35,8 @@ export function Extensions() {
   const [selectedIndex, setSelectedIndex] = createSignal(0);
   /** Extension id waiting for a second ⌘⌫ to confirm removal. */
   const [pendingRemoval, setPendingRemoval] = createSignal<string | null>(null);
+  /** Whose extensions: this window's session (actionsPartition), set on mount. */
+  const [partition, setPartition] = createSignal<string | null>(null);
   let rootRef: HTMLDivElement | undefined;
   let inputRef: HTMLInputElement | undefined;
   let listRef: HTMLUListElement | undefined;
@@ -59,8 +61,10 @@ export function Extensions() {
   });
 
   const refreshActions = async () => {
+    const from = partition();
+    if (!from) return;
     try {
-      const state = await window.browserAction?.getState(PARTITION);
+      const state = await window.browserAction?.getState(from);
       if (state) setActionState(state);
     } catch (err) {
       console.error('[Extensions] browserAction.getState failed', err);
@@ -116,14 +120,20 @@ export function Extensions() {
 
     const onUpdate = (state: BrowserActionState) => setActionState(state);
     window.browserAction?.addEventListener('update', onUpdate);
-    window.browserAction?.addObserver(PARTITION);
     window.addEventListener('keydown', handleKeyDown);
+    let closed = false;
     onCleanup(() => {
+      closed = true;
       window.removeEventListener('keydown', handleKeyDown);
       window.browserAction?.removeEventListener('update', onUpdate);
-      window.browserAction?.removeObserver(PARTITION);
+      const observed = partition();
+      if (observed) window.browserAction?.removeObserver(observed);
     });
 
+    const from = await actionsPartition();
+    if (closed || !from) return;
+    setPartition(from);
+    window.browserAction?.addObserver(from);
     const list = await window.browserAPI?.extensionsList();
     if (list) setExtensions(list);
     await refreshActions();
@@ -199,7 +209,7 @@ export function Extensions() {
                       <div class="Extensions__item-icon">
                         <Show when={!iconFailed()} fallback={<Puzzle size={16} />}>
                           <img
-                            src={iconUrl(ext().ext.id, actionState().activeTabId, tabValue(ext().action, 'iconModified'))}
+                            src={iconUrl(partition() ?? '_self', ext().ext.id, actionState().activeTabId, tabValue(ext().action, 'iconModified'))}
                             alt=""
                             onError={() => setIconFailed(true)}
                           />

@@ -269,7 +269,7 @@ instead of `browserAction.activate('contextmenu')`. Everything it sets is also s
   again, if it is still on that site. Not Now, or no answer in 20 s, keeps that extension quiet on
   that site until quit (in memory). Questions wait in a queue per window, one shown at a time, at
   the top right where notices show. Not asked: a tab opened in the background, even when it comes
-  to the front later; pages of a private window (no extensions there). The buttons take the mouse
+  to the front later; pages of a private window (Ask follows the profile's tabs only). The buttons take the mouse
   only, no keys. When You Click turns Ask off; On All Sites makes it moot.
 - **How.** Electron 45 cannot withhold host permissions from a loaded extension (no API in
   `session.extensions`, no `activeTab` grant on a click; `Preferences` holds no `active_permissions`).
@@ -362,6 +362,46 @@ Chromium enforces the rest: content scripts on `file:` matches (tried), host acc
 Our own pages were `file://` before and are now `sygn-app://app/` (`appPages.ts`,
 [overlay.md](architecture/overlay.md)), so allowing file URLs does not reach `window.browserAPI`.
 
+### Private windows (`privateExtensions.ts`)
+
+As in Chrome, no extension runs in a private window until allowed on the page (**Allow in private
+windows**, Chrome's Allow in Incognito; `privateWindows: true` in `extension-permissions.json`).
+Electron loads no extension into a session in memory, so while an extension that is on is allowed,
+a new private window's session is a `persist:` partition on disk, deleted when its last window
+closes, at quit and at the next start ([private-windows.md](architecture/private-windows.md)). A
+private window opened before stays in memory, without extensions, until it closes.
+
+- **A copy of its own.** Each private session on disk gets its own instance of electron-chrome-extensions
+  (`startPrivateLibrary` in `extensions.ts`, made by `newLibrary` as the default one is: permission
+  checks, icon fixes, `crx://`, our preload, our popups) and loads every allowed extension that is on
+  from its folder, with the manifest its site access gives it and `allowFileAccess` as set, then
+  starts its MV3 worker. The copy has storage of its own, empty at first, and gone with the session:
+  Chrome's `"incognito": "split"`, for every extension. Chrome runs most extensions `"spanning"`,
+  one copy with the profile's storage, which Electron cannot (an extension's pages and worker live
+  in one session). An extension that keeps a sign-in or settings in `chrome.storage` is therefore
+  signed out and at its defaults in a private window (inferred from the storage test, not tried
+  with a real extension).
+- **The copies follow the profile's.** `setupPrivateExtensions` listens to the default session's
+  `extension-loaded` and `extension-unloaded`: turned on or off, updated, loaded again for its site
+  access, permissions or file access, the extension is unloaded from every private session on disk
+  and loaded there again if it is on and allowed (`schedule`: one sync per change, in a queue). The
+  checkbox does the same at once for that extension. The private session's own copy is unloaded
+  before its data and folder go (`endSession`).
+- **In a private window**, the title bar strip, the overlay (⌘⇧E, its `extensionsPartition` and
+  `extensionsList` answer for the sender's window) and Quick Open show and run the copies of its
+  session (`extensionSessionOf`, `libraryOfWindow`): a popup opens in that session
+  (`openExtensionPopup({ session })`, one per extension and session), a click without a popup goes
+  to the copy's `action.onClicked` with the private tab, an extension's keys act there
+  (`extensionCommands.ts` asks for the window's library), its `contextMenus` items show on a private
+  page. The copy's `tabs.create` opens a tab in a private window of its session, its
+  `windows.create` a private window of that session. Of these, only the strip's icon and the
+  overlay's list were tried (§3); the rest is not tested. A private window in memory has none of
+  these: no icons, an empty overlay (tested), keys and clicks that do nothing (not tested).
+- **Not in a private window**: `chrome.omnibox` (the omnibar asks the profile's extensions), Ask's
+  question (`extensionAsk.ts` follows the default session's tabs), `runtime.onInstalled`, the
+  Web Store's install button. Site access is shared: a grant made in a private window (a click, a
+  day) holds in the profile too, and the other way round, since both load the same `manifest.json`.
+
 ### The overlay (`Cmd+Shift+E`)
 
 Type to filter, `↑/↓` to select, `Enter` to activate (opens the popup or fires
@@ -391,6 +431,7 @@ What the extension's menu sets is set here too, for extensions on or off:
 - In **Details**, **Search results** (only for an extension whose content scripts reach such a page):
   Allow on search results pages of the built-in engines, off by default (see Search results pages
   below).
+- In **Details**, **Private windows**: Allow in private windows, off by default (see Private windows).
 - In **Details**, **File URLs** (only for an extension that asks for `file:` or `<all_urls>`): Allow
   access to file URLs, off by default (see File URLs under Permissions).
 - In **Details**, **Permissions**: each API permission it asks for as published; a click takes one
@@ -477,6 +518,7 @@ Tested 2026-12-16 and 2026-12-17 on Electron 45.8.0, macOS, built app, isolated 
 | Search results pages (2026-12-29; `tests/e2e/extensionControls.test.ts`, a probe with a content script on `*://www.google.com/*`, `www.google.com` mapped to the test server with `--host-resolver-rules`, plain HTTP, macOS) | ✅ by default its `exclude_globs` had the results globs, its other script on 127.0.0.1 none; the script ran on `www.google.com/p/about`, not on `/search?q=…`. Allowed: `manifest.json` equal to the published one, the kept copy gone, the script ran on `/search?q=…`; closed again, it did not. Not tried: real Google over HTTPS, the other engines, an extension with `<all_urls>` scripts, Windows/Linux |
 | Ask and day grants (2026-12-29; `tests/e2e/extensionControls.test.ts`, the probe asking for 127.0.0.1 and `www.google.com`, macOS) | ✅ Ask set on the page: `host_permissions: []`. A tab on 127.0.0.1 in front → the question "E2E Controls Probe wants to read and change 127.0.0.1"; For a Day (a synthetic click on its button) → a day grant ending 24 h later, the page loaded again and the content script ran, Ask kept. On google.com: Not Now → the question gone, none on the next google.com page. A grant written to end 5 s after the start: allowed at the start, then dropped and the manifest narrowed again, the file left with `{ sites: [], ask: true }`. Looked at in a capture: the question with its three buttons, the page's card. Not tried: the menu's new items (clicked), Always, the 20 s timeout, two extensions asking at once, Windows/Linux |
 | File URLs (2026-12-29; `tests/e2e/extensionControls.test.ts`, the probe with a content script on `file:///*`, macOS) | ✅ off by default: its script did not run on a local `file://` page. Allowed on the page: `extension-permissions.json` `{ id: { fileAccess: true } }`, the script ran on a new `file://` tab; `browser://extensions` was `sygn-app://app/index.html#/extensions` and the overlay `sygn-app://app/index.html`, the script in neither. Off again: it did not run. Not tried: a real extension (a PDF viewer, a JSON viewer), `<all_urls>` host access to files through `fetch`, Windows/Linux |
+| Private windows (2026-12-29; `tests/e2e/extensionControls.test.ts`, the probe with `storage`, a content script on 127.0.0.1 and an action, macOS) | ✅ not allowed: a private window's session in memory (`getStoragePath()` `null`), its content script did not run in a private tab, the overlay got `null` and no extensions, the strip's icons hidden. Allowed on the page: `extension-permissions.json` `{ id: { privateWindows: true } }`; the window already open stayed without; the next private window's session was under `Partitions/sygn-private-<n>`, the copy loaded there and its content script ran in a private tab. Storage: the profile's copy set `x = 1`, the private copy read nothing, then kept its own `x`. The overlay got `persist:sygn-private-<n>` and the probe, the strip showed one icon. Taken back: the copy left the open private window; given again, it came back. The last window closed: the folder deleted. A folder `Partitions/sygn-private-7` left before a restart: gone after it. Not tried: a popup or a click in a private window, `tabs.create` from a copy, keys, context menu items, a real extension, an update while a private window is open, Windows/Linux |
 | Raindrop.io 6.8.7 `rd` (same profile, not signed in to Raindrop) | ✅ `chrome.omnibox` present, its default suggestion "Search" shown; Enter from ⌘L on `browser://home` → `newForegroundTab`, Raindrop opened `app.raindrop.io/…/sygn%20test` (its login page here). Its suggestions (bookmarks found by its server) not seen: without an account its `onInputChanged` never calls `suggest` |
 | `action.setIcon` with `runtime.getURL()` paths (Web Scrobbler's state icons) | ❌ before `extensionIcons.ts`: `crx://extension-icon` answered 200 with 0 bytes, a broken image in the title bar that never changed; ✅ after: paths stored as `/icons/action_playing_*.png`, a 38 × 38 PNG served and drawn by the title bar strip |
 
@@ -619,7 +661,9 @@ still there; perhaps Electron keeps dynamic scripts across restarts where Chrome
 - In dev mode internal pages are `http://localhost:5173`, so `<all_urls>` content scripts also run
   in our Home/Settings tabs. In production they are `sygn-app://app/` (`appPages.ts`), which no match
   pattern names, so not even an extension allowed file URLs reaches them.
-- No extensions in private windows: Electron loads extensions only into persistent sessions (see [private-windows.md](architecture/private-windows.md)).
+- Private windows run copies of the extensions allowed there only in a session on disk (Electron
+  loads extensions only into persistent sessions), with storage of their own, and without
+  `chrome.omnibox`, Ask or the Web Store's install button (see Private windows in §2).
 - Unpacked or local extensions are not exposed in the UI (`allowUnpackedExtensions: false`).
 
 ---

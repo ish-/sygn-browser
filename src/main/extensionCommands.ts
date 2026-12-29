@@ -2,7 +2,7 @@ import { app, BaseWindow, BrowserWindow, MenuItemConstructorOptions, session } f
 import * as fs from 'fs';
 import * as path from 'path';
 import { localizer } from './extensionLocale';
-import { extensionPopupWindow, openExtensionPopup } from './extensionPopup';
+import { isExtensionPopupWindow, openExtensionPopup } from './extensionPopup';
 import type { TabManager } from './TabManager';
 import { checkBindable, parseAccelerator, removeRowAccelerator } from '../shared/commands';
 import { QUIT_MENU_ID } from './confirmQuit';
@@ -34,8 +34,12 @@ import { writeFileAtomic } from './writeFileAtomic';
 
 export interface ExtensionCommandsHost {
   getManager(win: BaseWindow): TabManager | undefined;
-  /** The ElectronChromeExtensions instance. */
-  library(): unknown;
+  /**
+   * The ElectronChromeExtensions instance acting in `win`: a private window's copies have one of
+   * their own (privateExtensions.ts), a private window in memory none (null). Without `win`, the
+   * default session's.
+   */
+  library(win?: BrowserWindow): unknown;
   /** The commands changed: build the application menu again. */
   onChange(): void;
   /**
@@ -73,6 +77,7 @@ export type ExtensionShortcutResult =
 /** The parts of electron-chrome-extensions' internals used here (`#ctx`, `#api`), not public API. */
 interface LibraryInternals {
   ctx?: {
+    session?: Electron.Session;
     router?: { sendEvent(extensionId: string, eventName: string, ...args: unknown[]): void };
     store?: { getActiveTabFromWindow(win: BaseWindow): Electron.WebContents | undefined };
   };
@@ -155,7 +160,7 @@ let host: ExtensionCommandsHost | null = null;
 let commands: Command[] = [];
 let rereadTimer: NodeJS.Timeout | undefined;
 
-const internals = () => (host?.library() ?? null) as LibraryInternals | null;
+const internals = (win?: BrowserWindow) => (host?.library(win) ?? null) as LibraryInternals | null;
 
 /* ────── Keys ────── */
 
@@ -492,7 +497,7 @@ async function activateAction(win: BrowserWindow, extensionId: string) {
   host.getManager(win)?.hideUi();
   const reloaded = await host.ensureClickAccess(win, extensionId);
   if (win.isDestroyed()) return;
-  const lib = internals();
+  const lib = internals(win);
   const browserAction = lib?.api?.browserAction;
   if (!browserAction) throw new Error('electron-chrome-extensions internals changed: no api.browserAction');
   const tab = lib?.ctx?.store?.getActiveTabFromWindow(win);
@@ -503,6 +508,7 @@ async function activateAction(win: BrowserWindow, extensionId: string) {
       parent: win,
       extensionId,
       url,
+      session: lib?.ctx?.session,
       anchorRect: { x: width - POPUP_MARGIN, y: 0, width: 0, height: 0 },
       alignment: 'bottom left',
     });
@@ -517,20 +523,21 @@ function runCommand(command: Command) {
   const focused = BrowserWindow.getFocusedWindow();
   const execute = EXECUTE_ACTION.has(command.name);
   // The keys that opened the popup close it.
-  if (execute && focused && focused === extensionPopupWindow(command.extensionId)) {
+  if (execute && focused && isExtensionPopupWindow(command.extensionId, focused)) {
     focused.close();
     return;
   }
   // From a popup (or another child window): the browser window it belongs to.
   let win: BrowserWindow | null = focused;
   while (win && !host.getManager(win)) win = win.getParentWindow();
-  if (!win) return;
+  // A private window in memory runs no extension (privateBrowsing.ts)
+  if (!win || !host.library(win)) return;
 
   if (execute) {
     activateAction(win, command.extensionId).catch((err) => console.error(`[Extensions] ${command.extensionName}: command ${command.name} failed:`, err));
     return;
   }
-  const lib = internals();
+  const lib = internals(win);
   const tab = lib?.ctx?.store?.getActiveTabFromWindow(win);
   try {
     const router = lib?.ctx?.router;

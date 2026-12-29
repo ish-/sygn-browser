@@ -27,13 +27,18 @@ import type { TabManager } from './TabManager';
 
 export interface ExtensionMenuHost {
   getManager(win: BaseWindow): TabManager | undefined;
-  /** The electron-chrome-extensions instance (extensions.ts). */
-  library(): unknown;
+  /**
+   * The electron-chrome-extensions instance acting in `win` (extensions.ts libraryOfWindow): a
+   * private window's copies have their own, a private window in memory none. Without `win`, the
+   * default session's.
+   */
+  library(win?: BrowserWindow): unknown;
 }
 
 /** The parts of electron-chrome-extensions' internals used here, not public API (see extensionCommands.ts). */
 interface LibraryInternals {
   ctx?: {
+    session?: Electron.Session;
     router?: { listeners?: Map<string, Array<{ extensionId: string }>> };
     store?: {
       getActiveTabFromWindow(win: BaseWindow): Electron.WebContents | undefined;
@@ -53,7 +58,7 @@ const SITE_ACCESS_HELP_URL = 'https://support.google.com/chrome_webstore/answer/
 const LISTEN_TIMEOUT_MS = 3000;
 
 let host: ExtensionMenuHost | null = null;
-const internals = () => (host?.library() ?? null) as LibraryInternals | null;
+const internals = (win?: BrowserWindow) => (host?.library(win) ?? null) as LibraryInternals | null;
 
 /** Click grants under way: a second click waits for the first instead of finding the extension unloaded. */
 const granting = new Map<string, Promise<boolean>>();
@@ -87,12 +92,12 @@ function displayName(ext: Electron.Extension): string {
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-/** Resolves once the extension listens for `eventName` through the library's router, or after the timeout. */
-function whenListening(id: string, eventName: string): Promise<void> {
+/** Resolves once the extension listens for `eventName` through `win`'s library's router, or after the timeout. */
+function whenListening(win: BrowserWindow, id: string, eventName: string): Promise<void> {
   const deadline = Date.now() + LISTEN_TIMEOUT_MS;
   return new Promise((resolve) => {
     const attempt = () => {
-      const listeners = internals()?.ctx?.router?.listeners;
+      const listeners = win.isDestroyed() ? undefined : internals(win)?.ctx?.router?.listeners;
       if (!listeners || listeners.get(eventName)?.some((l) => l.extensionId === id) || Date.now() >= deadline) resolve();
       else setTimeout(attempt, 50);
     };
@@ -213,7 +218,8 @@ export function ensureClickAccess(win: BrowserWindow, id: string): Promise<boole
   const ext = loaded(id);
   const manager = host?.getManager(win);
   const url = manager?.activeTabInfo()?.url;
-  if (!ext || !manager) return Promise.resolve(false);
+  // Not in a private window in memory, which runs no extension (privateBrowsing.ts)
+  if (!ext || !manager || !internals(win)) return Promise.resolve(false);
   const manifest = publishedManifest(ext);
   if (hasAccess(id, url, manifest) || !asksForUrl(manifest, url)) return Promise.resolve(false);
   const task = changeForPage(win, id, (pageUrl, m) => grantUntilQuit(id, pageUrl, m)).then((reloaded) => {
@@ -226,11 +232,14 @@ export function ensureClickAccess(win: BrowserWindow, id: string): Promise<boole
 
 /** action.onClicked for an extension without a popup, as the library sends it, with the window's active tab. */
 export async function sendActionClick(win: BrowserWindow, id: string, reloaded: boolean) {
-  if (reloaded) await whenListening(id, 'browserAction.onClicked');
-  const lib = internals();
-  const browserAction = lib?.api?.browserAction;
+  if (reloaded) await whenListening(win, id, 'browserAction.onClicked');
+  if (win.isDestroyed()) return;
+  // A private window in memory runs no extension (privateBrowsing.ts)
+  const lib = internals(win);
+  if (!lib) return;
+  const browserAction = lib.api?.browserAction;
   if (!browserAction) throw new Error('electron-chrome-extensions internals changed: no api.browserAction');
-  if (win.isDestroyed() || !loaded(id)) return;
+  if (!(lib.ctx?.session ?? session.defaultSession).extensions.getExtension(id)) return;
   const tab = lib?.ctx?.store?.getActiveTabFromWindow(win);
   browserAction.activateClick({ eventType: 'click', extensionId: id, tabId: tab?.id ?? -1, anchorRect: { x: 0, y: 0, width: 0, height: 0 } });
 }
@@ -353,7 +362,7 @@ export function showExtensionMenu(win: BrowserWindow, id: string, anchor?: { x: 
 
   let ownItems: Electron.MenuItem[] = [];
   try {
-    ownItems = internals()?.ctx?.store?.buildMenuItems(id, 'browser_action') ?? [];
+    ownItems = internals(win)?.ctx?.store?.buildMenuItems(id, 'browser_action') ?? [];
   } catch (err) {
     console.error(`[Extensions] ${ext.name}: its menu items failed:`, err);
   }

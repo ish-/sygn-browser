@@ -4,6 +4,7 @@ import { appPageUrl } from './appPages';
 import { registerContextMenu } from './contextMenu';
 import { HistoryManager } from './HistoryManager';
 import { trackTab, markActiveTab, moveTrackedTab } from './extensions';
+import { privateExtensionsPartition } from './privateExtensions';
 import { onTitleBarFocus, setTitleBarInfo, titleBarContents, titleBarInset, TitleBarAction } from './windowControls';
 import { pageColor } from './pageColor';
 import { pageBounds, pageRadius } from './pageBorder';
@@ -256,6 +257,15 @@ export class TabManager {
   public readonly space: SpaceInfo;
 
   /** A private window's space: its web pages run in its private session, and it leaves no trace on disk (privateBrowsing.ts). */
+  /**
+   * Whether extensions see this page as a tab (trackTab). A private window's pages, in its session,
+   * which runs copies of extensions when on disk (privateExtensions.ts); not its browser:// pages,
+   * which run in the default session, whose extensions must not see a private window.
+   */
+  private extensionsSee(wc: Electron.WebContents): boolean {
+    return !this.isPrivate || wc.session === this.privateSession;
+  }
+
   public get isPrivate(): boolean {
     return this.space.private === true;
   }
@@ -358,7 +368,7 @@ export class TabManager {
       if (!view || !wc || wc.isDestroyed()) continue;
       if (view !== front) content.addChildView(view, 0);
       // A page made while no window showed the tab set is not tracked yet (initTabView).
-      if (!this.isPrivate) {
+      if (this.extensionsSee(wc)) {
         trackTab(wc, win);
         moveTrackedTab(wc, win);
       }
@@ -366,7 +376,7 @@ export class TabManager {
     if (front?.webContents && !front.webContents.isDestroyed()) {
       if (content.children.includes(uiView)) this.placeUnder(front, uiView);
       else content.addChildView(front);
-      if (!this.isPrivate) markActiveTab(front.webContents);
+      if (this.extensionsSee(front.webContents)) markActiveTab(front.webContents);
     }
     this.updateBounds();
     this.syncTabVisibility();
@@ -638,6 +648,8 @@ export class TabManager {
           agent: wc && !wc.isDestroyed() ? agentTabState(wc) : undefined,
           spaceColor: this.space.color,
           private: this.isPrivate || undefined,
+          // Whose extension icons the strip shows: a private window's copies, or none (privateExtensions.ts)
+          extensionPartition: this.privateSession ? privateExtensionsPartition(this.privateSession) : undefined,
       });
   }
 
@@ -1001,8 +1013,7 @@ export class TabManager {
     this.updateBounds();
     // Hidden unless it is the tab in front: a background tab's page loads, but draws nothing.
     this.syncTabVisibility();
-    // Extensions do not run in private windows (privateBrowsing.ts), their browser:// pages included.
-    if (!this.isPrivate) trackTab(view.webContents, this.mainWindow);
+    if (this.extensionsSee(view.webContents)) trackTab(view.webContents, this.mainWindow);
   }
 
   /**
@@ -1583,7 +1594,7 @@ export class TabManager {
     // Ensure bounds are correct after re-adding
     targetTab.view!.setBounds(this.tabBounds());
     
-    if (!this.isPrivate) markActiveTab(targetTab.view!.webContents);
+    if (this.extensionsSee(targetTab.view!.webContents)) markActiveTab(targetTab.view!.webContents);
     // Media its page held back in the background starts now (src/preload/backgroundMedia.ts).
     targetTab.view!.webContents.send('tab:shown');
 

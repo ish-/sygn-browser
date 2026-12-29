@@ -379,8 +379,12 @@ const HTML = `<!DOCTYPE html>
   /** Texts that name hotkeys (titleBarTips); update() brings them again after the user rebinds a key. */
   let HINTS = ${JSON.stringify(titleBarTips())};
   let TIPS = HINTS.buttons;
-  /** browserAction APIs take a session partition; '_self' is this page's own (default) session. */
-  const PARTITION = '_self';
+  /**
+   * browserAction APIs take a session partition; '_self' is this page's own (default) session. A
+   * private window's is its session's, or none (privateExtensions.ts). Set by the first update(), so
+   * that a private window never asks the default session first.
+   */
+  let PARTITION = null;
   const $ = (id) => document.getElementById(id);
   const spin = $('spin');
   const urlEl = $('url');
@@ -535,9 +539,11 @@ const HTML = `<!DOCTYPE html>
     const hidden = info.hidden || [];
     for (const id in TIPS) $(id).hidden = hidden.includes(id);
     showAgent(info.agent);
-    // Extensions do not run in private windows: no icons of theirs
     $('private').hidden = !info.private;
-    $('extension-icons').hidden = !!info.private;
+    // A private window shows its own copies of the extensions allowed there, and none in memory
+    const partition = info.private ? info.extensionPartition || null : '_self';
+    $('extension-icons').hidden = !partition;
+    if (partition && partition !== PARTITION) observeActions(partition);
     showExtensionNotice(info.extensionNotice);
     showDownloads(info.downloads);
     extensionKeys = info.extensionKeys || {};
@@ -676,11 +682,16 @@ const HTML = `<!DOCTYPE html>
     }));
   }
 
-  if (window.browserAction) {
-    window.browserAction.addEventListener('update', renderActions);
+  /** Follow the actions of the session the partition names: a window's partition never changes. */
+  function observeActions(partition) {
+    if (!window.browserAction) return;
+    if (PARTITION) window.browserAction.removeObserver(PARTITION);
+    PARTITION = partition;
     window.browserAction.addObserver(PARTITION);
     window.browserAction.getState(PARTITION).then(renderActions, () => {});
   }
+
+  if (window.browserAction) window.browserAction.addEventListener('update', renderActions);
 </script>`;
 
 export const TITLE_BAR_PAGE_URL = 'data:text/html;charset=utf-8,' + encodeURIComponent(HTML);

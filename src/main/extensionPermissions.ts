@@ -25,7 +25,11 @@ import { writeFileAtomic } from './writeFileAtomic';
  * Electron's `loadExtension(path, { allowFileAccess })`, which prepareOnLoad passes on each load.
  * Our own pages are not file:// (appPages.ts), so this reaches local files only.
  *
- * Saved in extension-permissions.json: `{ id: { revoked?: ["cookies"], searchPages?: true, fileAccess?: true } }`.
+ * And whether it runs in private windows (Chrome's "Allow in Incognito", off by default): a copy of
+ * its own in each private window's session (privateExtensions.ts).
+ *
+ * Saved in extension-permissions.json:
+ * `{ id: { revoked?: ["cookies"], searchPages?: true, fileAccess?: true, privateWindows?: true } }`.
  */
 
 export interface PermissionsEntry {
@@ -34,7 +38,11 @@ export interface PermissionsEntry {
   searchPages?: true;
   /** It may read file:// URLs. */
   fileAccess?: true;
+  /** It runs in private windows. */
+  privateWindows?: true;
 }
+
+type SavedEntry = { revoked?: unknown; searchPages?: unknown; fileAccess?: unknown; privateWindows?: unknown };
 
 let store: Record<string, PermissionsEntry> | null = null;
 const storeFile = () => path.join(app.getPath('userData'), 'extension-permissions.json');
@@ -43,12 +51,13 @@ const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter(
 const isMatchPattern = (p: string) => p === '<all_urls>' || p.includes('://');
 
 /** The entry without empty parts, or undefined when nothing is left. */
-function clean(entry: { revoked?: unknown; searchPages?: unknown; fileAccess?: unknown } | undefined): PermissionsEntry | undefined {
+function clean(entry: SavedEntry | undefined): PermissionsEntry | undefined {
   const revoked = strings(entry?.revoked);
   const result: PermissionsEntry = {};
   if (revoked.length > 0) result.revoked = [...new Set(revoked)];
   if (entry?.searchPages === true) result.searchPages = true;
   if (entry?.fileAccess === true) result.fileAccess = true;
+  if (entry?.privateWindows === true) result.privateWindows = true;
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
@@ -57,7 +66,7 @@ function entries(): Record<string, PermissionsEntry> {
   const saved = readJson(storeFile());
   store = {};
   if (saved && typeof saved === 'object') {
-    for (const [id, entry] of Object.entries(saved as Record<string, { revoked?: unknown; searchPages?: unknown; fileAccess?: unknown }>)) {
+    for (const [id, entry] of Object.entries(saved as Record<string, SavedEntry>)) {
       const kept = clean(entry);
       if (/^[a-p]{32}$/.test(id) && kept) store[id] = kept;
     }
@@ -111,6 +120,16 @@ export function fileAccessAllowed(id: string): boolean {
 export function setFileAccessAllowed(id: string, allowed: boolean) {
   const { fileAccess: _, ...rest } = entries()[id] ?? {};
   put(id, allowed ? { ...rest, fileAccess: true } : rest);
+}
+
+/** It runs in private windows (privateExtensions.ts). */
+export function privateWindowsAllowed(id: string): boolean {
+  return entries()[id]?.privateWindows === true;
+}
+
+export function setPrivateWindowsAllowed(id: string, allowed: boolean) {
+  const { privateWindows: _, ...rest } = entries()[id] ?? {};
+  put(id, allowed ? { ...rest, privateWindows: true } : rest);
 }
 
 /** Whether a manifest asks for file:// URLs at all (`<all_urls>`, `file:` patterns): else allowing them does nothing. */

@@ -223,6 +223,7 @@ contextBridge.exposeInMainWorld('browserAPI', {
   // Extensions APIs
   showExtensions: () => ipcRenderer.send('show-extensions'),
   extensionsList: (): Promise<ExtensionInfo[]> => ipcRenderer.invoke('extensions:list'),
+  extensionsPartition: (): Promise<string | null> => ipcRenderer.invoke('extensions:partition'),
   extensionsOpenPopup: (extensionId: string, popupPath: string, anchorRect?: BrowserActionActivateDetails['anchorRect'], alignment?: string) =>
     ipcRenderer.send('extensions:open-popup', extensionId, popupPath, anchorRect, alignment),
   extensionsRemove: (id: string): Promise<ExtensionInfo[]> => ipcRenderer.invoke('extensions:remove', id),
@@ -242,6 +243,7 @@ contextBridge.exposeInMainWorld('browserAPI', {
   extensionsSetHidden: (id: string, hidden: boolean): Promise<ExtensionDetails[]> => ipcRenderer.invoke('extensions:set-hidden', id, hidden),
   extensionsSetSearchPages: (id: string, allowed: boolean): Promise<ExtensionDetails[]> => ipcRenderer.invoke('extensions:set-search-pages', id, allowed),
   extensionsSetFileAccess: (id: string, allowed: boolean): Promise<ExtensionDetails[]> => ipcRenderer.invoke('extensions:set-file-access', id, allowed),
+  extensionsSetPrivateWindows: (id: string, allowed: boolean): Promise<ExtensionDetails[]> => ipcRenderer.invoke('extensions:set-private-windows', id, allowed),
   extensionsSetPermission: (id: string, permission: string, granted: boolean): Promise<ExtensionDetails[]> =>
     ipcRenderer.invoke('extensions:set-permission', id, permission, granted),
   /** Keys recorded with keyBindingRecord, or null for none. */
@@ -468,7 +470,10 @@ declare global {
       onDownloadsChanged: (callback: (delta: DownloadsDelta) => void) => void;
       // Extensions
       showExtensions: () => void;
+      /** The extensions acting in this window: a private window's copies (src/main/privateExtensions.ts), none in a private window in memory. */
       extensionsList: () => Promise<ExtensionInfo[]>;
+      /** The partition browserAction calls name for this window: '_self', a private window's session, or null for none. */
+      extensionsPartition: () => Promise<string | null>;
       extensionsOpenPopup: (extensionId: string, popupPath: string, anchorRect?: BrowserActionActivateDetails['anchorRect'], alignment?: string) => void;
       extensionsRemove: (id: string) => Promise<ExtensionInfo[]>;
       /**
@@ -501,6 +506,7 @@ declare global {
       extensionsSetHidden: (id: string, hidden: boolean) => Promise<ExtensionDetails[]>;
       extensionsSetSearchPages: (id: string, allowed: boolean) => Promise<ExtensionDetails[]>;
       extensionsSetFileAccess: (id: string, allowed: boolean) => Promise<ExtensionDetails[]>;
+      extensionsSetPrivateWindows: (id: string, allowed: boolean) => Promise<ExtensionDetails[]>;
       extensionsSetPermission: (id: string, permission: string, granted: boolean) => Promise<ExtensionDetails[]>;
       extensionsSetShortcut: (id: string, name: string, accelerator: string | null) => Promise<ExtensionShortcutResult>;
       extensionsResetShortcut: (id: string, name: string) => Promise<void>;

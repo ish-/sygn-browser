@@ -3,6 +3,18 @@ import type { BrowserActionState, ExtensionActionState } from '@/preload/preload
 /** browserAction APIs take a session partition; '_self' is the overlay's own (default) session. */
 export const PARTITION = '_self';
 
+let windowPartition: Promise<string | null> | undefined;
+
+/**
+ * The partition whose extensions act in this overlay's window: '_self' for a window of the profile,
+ * a private window's session on disk with its own copies (src/main/privateExtensions.ts), or null
+ * for a private window in memory, which runs none. Asked once: a window's never changes.
+ */
+export function actionsPartition(): Promise<string | null> {
+  windowPartition ??= window.browserAPI?.extensionsPartition().catch(() => PARTITION) ?? Promise.resolve(PARTITION);
+  return windowPartition;
+}
+
 /** Per-tab action values (title, badge, popup) override the extension-wide ones. */
 export function actionValue<K extends 'title' | 'popup' | 'text' | 'color' | 'iconModified'>(
   state: BrowserActionState,

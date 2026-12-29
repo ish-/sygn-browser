@@ -35,20 +35,24 @@ const ANCHOR_GAP = 5;
 /** Size used until the page reports its preferred size. */
 const INITIAL = { width: 360, height: 480 };
 
-const openPopups = new Map<string, BrowserWindow>();
+/** Open popups by extension and session: a private window's copy has popups of its own (privateExtensions.ts). */
+const openPopups = new Map<string, { session: Electron.Session; win: BrowserWindow }[]>();
+
+const popupOf = (extensionId: string, ses: Electron.Session) => openPopups.get(extensionId)?.find((p) => p.session === ses)?.win;
 
 const clamp = (value: number, min: number, max: number) => Math.round(Math.min(max, Math.max(min, value)));
 
-/** The extension's open popup window, if any. */
-export function extensionPopupWindow(extensionId: string): BrowserWindow | undefined {
-  const win = openPopups.get(extensionId);
-  return win && !win.isDestroyed() ? win : undefined;
+/** Whether `win` is one of the extension's open popup windows. */
+export function isExtensionPopupWindow(extensionId: string, win: BrowserWindow): boolean {
+  return !!openPopups.get(extensionId)?.some((p) => p.win === win);
 }
 
-/** Close an extension's popup window, if open: before the extension is unloaded, its page would die in it. */
-export function closeExtensionPopup(extensionId: string) {
-  const win = openPopups.get(extensionId);
-  if (win && !win.isDestroyed()) win.close();
+/**
+ * Close an extension's popup windows, if open: before the extension is unloaded, its page would die
+ * in them. With `ses`, only that session's (a private window's copy, privateExtensions.ts).
+ */
+export function closeExtensionPopup(extensionId: string, ses?: Electron.Session) {
+  for (const p of openPopups.get(extensionId) ?? []) if ((!ses || p.session === ses) && !p.win.isDestroyed()) p.win.close();
 }
 
 /**
@@ -76,9 +80,12 @@ export function openExtensionPopup(opts: {
   anchorRect?: PopupAnchorRect;
   /** Same meaning as for <browser-action-list>: 'right' = grow rightwards from the anchor. */
   alignment?: string;
+  /** The session of the extension's copy: a private window's (privateExtensions.ts), else the default. */
+  session?: Electron.Session;
 }): BrowserWindow {
-  // One window per extension: activating it again brings it forward.
-  const existing = openPopups.get(opts.extensionId);
+  const ses = opts.session ?? session.defaultSession;
+  // One window per extension and session: activating it again brings it forward.
+  const existing = popupOf(opts.extensionId, ses);
   if (existing && !existing.isDestroyed()) {
     existing.show();
     existing.focus();
@@ -97,7 +104,7 @@ export function openExtensionPopup(opts: {
     fullscreenable: false,
     backgroundColor: '#ffffff',
     webPreferences: {
-      session: session.defaultSession, // crx:// serves the icon in the strip
+      session: ses, // crx:// serves the icon in the strip
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
@@ -108,7 +115,7 @@ export function openExtensionPopup(opts: {
 
   const view = new WebContentsView({
     webPreferences: {
-      session: session.defaultSession,
+      session: ses,
       sandbox: true, // required by the extension API preload
       contextIsolation: true,
       nodeIntegration: false,
@@ -138,7 +145,7 @@ export function openExtensionPopup(opts: {
   win.on('focus', focusPage);
   win.webContents.on('focus', focusPage);
 
-  const extension = session.defaultSession.extensions.getExtension(opts.extensionId);
+  const extension = ses.extensions.getExtension(opts.extensionId);
   const strip = {
     name: extension ? localizer(extension.path, extension.manifest)(extension.name) : '',
     // The action's icon, as the browser windows' strip shows it.
@@ -158,10 +165,12 @@ export function openExtensionPopup(opts: {
   // The page's colour (setting 'page') is sampled once it stops loading.
   page.on('did-stop-loading', updateStrip);
 
-  openPopups.set(opts.extensionId, win);
+  openPopups.set(opts.extensionId, [...(openPopups.get(opts.extensionId) ?? []), { session: ses, win }]);
   win.on('closed', () => {
     stopFollowingColor();
-    if (openPopups.get(opts.extensionId) === win) openPopups.delete(opts.extensionId);
+    const left = (openPopups.get(opts.extensionId) ?? []).filter((p) => p.win !== win);
+    if (left.length > 0) openPopups.set(opts.extensionId, left);
+    else openPopups.delete(opts.extensionId);
     // A child view's page outlives its window unless closed.
     if (!page.isDestroyed()) page.close();
   });
