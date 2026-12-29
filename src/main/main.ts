@@ -11,7 +11,7 @@ import { setupExtensions, listExtensions, removeExtension, openPopupWindow, exte
 import { setupExtensionCommands, extensionCommandsMenu, extensionKeys, setExtensionShortcut, resetExtensionShortcut } from './extensionCommands';
 import { setupExtensionInstallEvents } from './extensionInstallEvents';
 import { setupExtensionAsk } from './extensionAsk';
-import { setupExtensionIconPaths } from './extensionIcons';
+import { setupExtensionIconInk, setupExtensionIconPaths } from './extensionIcons';
 import {
   setupExtensionMenu, showExtensionMenu, ensureClickAccess, sendActionClick, clickExtensionAction, setSiteAccessModeFromPage,
   addSiteFromPage, removeSiteFromPage, setPermissionFromPage, setSearchPagesFromPage,
@@ -1834,6 +1834,7 @@ app.whenReady().then(async () => {
     setupExtensionInstallEvents(extensionsLibrary);
     // action.setIcon with runtime.getURL() paths, which the library cannot find (extensionIcons.ts)
     setupExtensionIconPaths(extensionsLibrary);
+    setupExtensionIconInk(extensionsLibrary);
     // Offered on browser://extensions, installed only when asked or after the wait
     setupExtensionUpdates({
       minimumReleaseAgeDays: () => browserSettings.extensionsMinimumReleaseAge,

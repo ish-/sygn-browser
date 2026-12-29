@@ -14,6 +14,8 @@ The buttons, their tooltips (what each is for, with its hotkey from the command 
 
 The strip's background is the colour of the space the window shows, if it has one ([spaces.md](spaces.md); the page border takes it too), else the `titleBarColor` setting: `system` (light/dark grey), `page` (the active tab's `theme-color`, or else the most common colour of its top 8px, sampled with `capturePage` in `src/main/pageColor.ts`; internal pages fall back to the system colour) or `custom` (`titleBarCustomColor`). `setTitleBarColor` stores the mode, `pushTitleBarInfo` sends the resulting `color`, and the strip picks dark or white text and icons by WCAG contrast.
 
+Extension icons follow that ink: the strip asks for them with `ink=light` or `ink=dark` (`inkNow` in `titleBarPage.ts`, the popups' strip too), and main inverts an icon that is one tone of grey, the opposite of the ink (`src/main/iconInk.ts`, `setupExtensionIconInk`): a black glyph is white on a dark strip, a white one black on a light strip. Coloured icons, mid-greys and icons with both dark and light parts stay as they are. It goes by strip, so two windows of different colours each show the icon right, which an extension's own `action.setIcon` cannot do. Tested in `tests/e2e/extensionTheme.test.ts`, what counts as one tone in `tests/unit/iconInk.test.ts`. The Extensions overlay and the other lists show the icons unchanged.
+
 Where the title bar or the border matches the page, `pageColorTone` (0–30 %) and `pageColorToneDirection` (`auto`: darker on light pages, lighter on dark ones) shift the page's colour in OKLab lightness, hue kept (`src/main/colorTone.ts`).
 
 ## The auto-hiding strip

@@ -63,12 +63,20 @@ const HTML = `<!DOCTYPE html>
     $('close').onmousedown = (e) => e.preventDefault();
     $('close').onclick = () => window.close();
   }
-  window.update = (info) => {
+  let info = {};
+  // The icon in the strip's ink, as in the browser windows' strip (extensionIcons.ts).
+  function showIcon() {
+    const src = info.icon && info.icon + '&ink=' + inkNow();
+    if (src && $('icon').getAttribute('src') !== src) $('icon').src = src;
+  }
+  darkSystem.addEventListener('change', showIcon);
+  window.update = (next) => {
+    info = next;
     applyColor(info.color);
     $('name').textContent = info.name || '';
     // The window's title (Window menu, Mission Control) follows this page's.
     document.title = info.name || '';
-    if (info.icon && $('icon').getAttribute('src') !== info.icon) $('icon').src = info.icon;
+    showIcon();
   };
 </script>`;
 

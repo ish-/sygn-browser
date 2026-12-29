@@ -35,7 +35,7 @@ switched to MIT (commit `62d7a6a` in samuelmaddock/electron-browser-shell).
 | `src/main/extensionInstallEvents.ts` | `chrome.runtime.onInstalled`, which Electron never fires: `install` for an extension id not seen before, `update` with `previousVersion` for a new version. Versions seen are kept in `userData/extension-installs.json`. See §2 below. |
 | `src/main/extensionOmnibox.ts` | `chrome.omnibox`, which neither Electron nor the library has: an extension's `omnibox.keyword` (Raindrop.io: `rd`) is a shortcut in the omnibar, or with none set by the user its rows come into every search; the router's handlers for `setDefaultSuggestion` and `suggest`, IPC `omnibox:start`, `input`, `enter`, `cancel` for the omnibar. See §2 below. |
 | `src/main/extensionLocale.ts` | `__MSG_key__` lookup in an extension's `_locales`, for names and command descriptions. |
-| `src/main/extensionIcons.ts` | `action.setIcon({ path })` given as the extension's own URLs (`runtime.getURL()`): turned into paths inside the extension before the library's handler sees them, which otherwise finds no file and serves an empty icon. |
+| `src/main/extensionIcons.ts` | `action.setIcon({ path })` given as the extension's own URLs (`runtime.getURL()`): turned into paths inside the extension before the library's handler sees them, which otherwise finds no file and serves an empty icon. One-tone icons come inverted where the title bar strip would hide them (`iconInk.ts`, [title-bar.md](architecture/title-bar.md#colours)). |
 | `src/main/installedExtensions.ts` | Backend of `browser://extensions`: details of every installed extension, on/off, uninstall (also used by the overlay), options page, show in folder. Sends `extensions:changed` to internal pages on every load/unload. |
 | `src/main/extensionUpdates.ts` | Updates: asks the Web Store's update server, offers newer versions on the page, installs one when asked or by the extension's Auto-update option. State in `userData/extension-updates.json`, packages in `userData/Extension Updates/`. See Updates below. |
 | `src/main/crx.ts` | CRX3 verification as Chrome does it (developer and Web Store signatures) and a zip reader that refuses paths outside the target folder. |
@@ -82,6 +82,11 @@ Things to know when changing this code:
   `onTitleBarColorChange` of `windowControls.ts`; it takes the keyboard as in a browser window, and
   `extensionPopup.ts` hands it to the page. The page's `window.close()` destroys its webContents,
   which closes the window; closing the window closes the page.
+  Opened from a window whose title bar and page border are both dark (`frameIsDark` in
+  `windowControls.ts`; the title bar alone without a border), the page gets
+  `prefers-color-scheme: dark` in a light system too, from its first paint and until it closes
+  (`Emulation.setEmulatedMedia` through the popup's own debugger, `preferDarkScheme`). On a light
+  title bar it keeps the system's scheme. Tested in `tests/e2e/extensionTheme.test.ts`.
   - Overlay `Enter` → `extensionsOpenPopup` → `openPopupWindow`, which accepts only a page of that
     same extension, then opens the window below the palette's top-left corner.
   - `chrome.action.openPopup()` from an extension still makes the library create its `PopupView`.
@@ -576,6 +581,10 @@ still there; perhaps Electron keeps dynamic scripts across restarts where Chrome
   box. The relevance of an extension's rows is a guess by place: `suggest` carries none. Raindrop's real suggestions were not seen (no account in the test
   profile). Loading an extension at run time logs `Failed to create API on Chrome object` from
   `native_extension_bindings_system.cc` once or twice, with or without `omnibox` in its manifest.
+- The title bar's colour reaches an extension's popup only (see Popups in §2). A content script's
+  `matchMedia` answers for its page, which keeps the system's scheme, and a service worker has none:
+  an extension that picks its icon by such a content script (AuRo) goes by the system, and not at
+  all while its site access keeps the script out. The strip inverts one-tone icons for that reason.
 - `chrome.sidePanel` does not exist (neither the library nor Electron has it): Raindrop's ⌘. ("Open
   sidebar") reaches the extension but cannot open anything.
 - `chrome.permissions` is the library's (`PermissionsAPI`), kept in memory: it starts from the

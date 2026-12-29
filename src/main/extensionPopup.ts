@@ -1,9 +1,9 @@
-import { BrowserWindow, WebContentsView, screen, session } from 'electron';
+import { BrowserWindow, WebContentsView, nativeTheme, screen, session } from 'electron';
 import { localizer } from './extensionLocale';
 import { pageColor } from './pageColor';
 import { POPUP_TITLE_BAR_PAGE_URL } from './popupTitleBarPage';
 import { TITLE_BAR_HEIGHT } from './titleBarPage';
-import { onTitleBarColorChange, titleBarColor, titleBarInset } from './windowControls';
+import { frameIsDark, onTitleBarColorChange, titleBarColor, titleBarInset } from './windowControls';
 
 /**
  * Extension action popups as small windows of their own, draggable by their
@@ -49,6 +49,24 @@ export function extensionPopupWindow(extensionId: string): BrowserWindow | undef
 export function closeExtensionPopup(extensionId: string) {
   const win = openPopups.get(extensionId);
   if (win && !win.isDestroyed()) win.close();
+}
+
+/**
+ * `prefers-color-scheme: dark` for this page alone, whatever the system's: for a popup of a window
+ * whose title bar and page border are dark. nativeTheme.themeSource would turn every page and
+ * menu of the app dark, and Electron has no such setting per page, so it goes through the page's
+ * own debugger, which stays attached: the emulation ends with it.
+ */
+function preferDarkScheme(page: Electron.WebContents) {
+  try {
+    page.debugger.attach('1.3');
+  } catch (err) {
+    console.error('[Extensions] popup keeps the system colour scheme:', err);
+    return;
+  }
+  page.debugger
+    .sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] })
+    .catch((err) => { if (!page.isDestroyed()) console.error('[Extensions] popup keeps the system colour scheme:', err); });
 }
 
 export function openExtensionPopup(opts: {
@@ -100,6 +118,8 @@ export function openExtensionPopup(opts: {
   view.setBackgroundColor('#ffffff');
   win.contentView.addChildView(view);
   const page = view.webContents;
+  // Before the page loads, so that it is dark from its first paint.
+  if (!nativeTheme.shouldUseDarkColors && frameIsDark(opts.parent)) preferDarkScheme(page);
   const fitView = () => {
     if (win.isDestroyed()) return;
     const { width, height } = win.getContentBounds();

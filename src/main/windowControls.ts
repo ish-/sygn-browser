@@ -1,9 +1,9 @@
-import { BrowserWindow, WebContents } from 'electron';
+import { BrowserWindow, nativeTheme, WebContents } from 'electron';
 import { STRIP_PADDING, TITLE_BAR_HEIGHT, TITLE_BAR_PAGE_URL, titleBarTips } from './titleBarPage';
 import { autoHideContents, startAutoHide, stopAutoHide } from './titleBarAutoHide';
 import { pageBorderColor, pageBorderWidth, setPageBorderColor } from './pageBorder';
 import { inPageFullScreen, watchPageFullScreen } from './pageFullScreen';
-import { isToneDirection, toneColor, ToneDirection } from './colorTone';
+import { isDarkColor, isToneDirection, toneColor, ToneDirection } from './colorTone';
 import type { AgentTabState } from './agentAccess';
 import type { ExtensionNotice } from './extensionUpdates';
 import type { DownloadsIndicator } from './downloads';
@@ -217,15 +217,31 @@ export function setTitleBarInfo(win: BrowserWindow, info: TitleBarInfo) {
   pushTitleBarInfo(win);
 }
 
+/** The strip's colour and the page border's, null for the system grey. A space's colour comes before the settings. */
+function frameColors(info: TitleBarInfo): { strip: string | null; border: string | null } {
+  const strip = info.spaceColor ?? titleBarColor(() => info.pageColor);
+  // The border around the page (pageBorder.ts): this colour, or its own setting's.
+  const border = info.spaceColor ?? pageBorderColor(strip, () => tonedPageColor(info.pageColor));
+  return { strip, border };
+}
+
+/** Whether `win`'s strip is dark, and the border around its page too where it has one: extension popups go dark then. */
+export function frameIsDark(win: BrowserWindow): boolean {
+  const json = titleBarInfo.get(win);
+  if (!json || win.isDestroyed()) return false;
+  const { strip, border } = frameColors(JSON.parse(json));
+  const dark = (color: string | null) => (color ? isDarkColor(color) : nativeTheme.shouldUseDarkColors);
+  return dark(strip) && (pageBorderWidth(win) === 0 || dark(border));
+}
+
 function pushTitleBarInfo(win: BrowserWindow) {
   const json = titleBarInfo.get(win);
   if (!json || win.isDestroyed()) return;
   const info: TitleBarInfo = JSON.parse(json);
   // null: the strip's own light/dark colours. The strip picks text and icon colours for contrast.
-  // A space's colour comes before the settings.
-  const color = info.spaceColor ?? titleBarColor(() => info.pageColor);
-  // The border around the page (pageBorder.ts): this colour, or its own setting's, whether the strip shows or not.
-  setPageBorderColor(win, info.spaceColor ?? pageBorderColor(color, () => tonedPageColor(info.pageColor)));
+  const { strip: color, border } = frameColors(info);
+  // Whether the strip shows or not.
+  setPageBorderColor(win, border);
   const wc = ready.get(win);
   if (!wc || wc.isDestroyed()) return;
   const maximized = win.isMaximized();

@@ -132,7 +132,7 @@ export const STRIP_COLOR_CSS = `
     --hover: rgba(255, 255, 255, .16); --sep: rgba(255, 255, 255, .24);
   }`;
 
-/** Page script defining applyColor(color), for STRIP_COLOR_CSS. No backticks: it goes into template literals. */
+/** Page script defining applyColor(color) and inkNow(), for STRIP_COLOR_CSS. No backticks: it goes into template literals. */
 export const STRIP_COLOR_SCRIPT = `
   /** WCAG relative luminance of #rrggbb. */
   function luminance(hex) {
@@ -152,6 +152,16 @@ export const STRIP_COLOR_SCRIPT = `
     // Black wins when (L + .05) / .05 >= 1.05 / (L + .05), i.e. for L >= ~.179.
     const L = luminance(color);
     root.classList.add((L + 0.05) / 0.05 >= 1.05 / (L + 0.05) ? 'ink-dark' : 'ink-light');
+  }
+
+  const darkSystem = matchMedia('(prefers-color-scheme: dark)');
+
+  /** 'light' or 'dark': the ink of text and icons now. Goes with an extension icon's address, for one that shows on this strip (extensionIcons.ts). */
+  function inkNow() {
+    const classes = document.documentElement.classList;
+    if (classes.contains('ink-light')) return 'light';
+    if (classes.contains('ink-dark')) return 'dark';
+    return darkSystem.matches ? 'light' : 'dark';
   }`;
 
 /** id, tooltip (with the menu shortcut), icon. Buttons of TITLE_BAR_BUTTONS get their tooltip from TIPS. */
@@ -538,6 +548,7 @@ const HTML = `<!DOCTYPE html>
     }
     showExtensionTips();
     applyColor(info.color);
+    showExtensionIcons();
     document.documentElement.classList.toggle('framed', !!info.framed);
     document.documentElement.classList.toggle('fullscreen', !!info.fullScreen);
     // The auto-hiding strip slides over the page and keeps its full height.
@@ -608,6 +619,25 @@ const HTML = `<!DOCTYPE html>
     actionState.actions.forEach((action, i) => { if (icons[i]) icons[i].title = extensionTip(action); });
   }
 
+  /** The extension's icon for the tab in front; a one-tone icon that this strip would hide comes inverted (ink). */
+  function iconUrl(action) {
+    const params = new URLSearchParams({ tabId: String(actionState.activeTabId ?? -1), partition: PARTITION, ink: inkNow() });
+    const modified = tabValue(action, 'iconModified');
+    if (modified) params.append('t', String(modified));
+    return 'crx://extension-icon/' + action.id + '/32/2?' + params;
+  }
+
+  /** The strip turned dark or light after the icons were drawn: the ones that depend on it follow. */
+  function showExtensionIcons() {
+    const icons = $('extension-icons').children;
+    actionState.actions.forEach((action, i) => {
+      const img = icons[i]?.querySelector('img');
+      const url = iconUrl(action);
+      if (img && img.getAttribute('src') !== url) img.src = url;
+    });
+  }
+  darkSystem.addEventListener('change', showExtensionIcons);
+
   function renderActions(state) {
     libraryState = state;
     // Without the hidden ones, and by id, not in the library's order: that is the order of loading,
@@ -621,10 +651,7 @@ const HTML = `<!DOCTYPE html>
       el.tabIndex = -1;
       el.title = extensionTip(action);
       const img = document.createElement('img');
-      const params = new URLSearchParams({ tabId: String(state.activeTabId ?? -1), partition: PARTITION });
-      const modified = tabValue(action, 'iconModified');
-      if (modified) params.append('t', String(modified));
-      img.src = 'crx://extension-icon/' + action.id + '/32/2?' + params;
+      img.src = iconUrl(action);
       el.append(img);
       const text = tabValue(action, 'text');
       if (text) {

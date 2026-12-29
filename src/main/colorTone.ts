@@ -13,14 +13,23 @@ export function isToneDirection(value: unknown): value is ToneDirection {
   return value === 'auto' || value === 'darker' || value === 'lighter';
 }
 
+/** Whether the strip writes in white on `hex` (#rrggbb). */
+export function isDarkColor(hex: string): boolean {
+  const rgb = parseHex(hex);
+  return !!rgb && isDark(rgb);
+}
+
+/** #rrggbb as linear sRGB; null for anything else. */
+function parseHex(hex: string): Vec3 | null {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  return m && ([m[1], m[2], m[3]].map((h) => toLinear(parseInt(h, 16) / 255)) as Vec3);
+}
+
 /** `hex` (#rrggbb) moved by `amount` % of OKLab's lightness range; anything else comes back as it is. */
 export function toneColor(hex: string, amount: number, direction: ToneDirection): string {
-  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
-  if (!m || !(amount > 0)) return hex;
-  const rgb = [m[1], m[2], m[3]].map((h) => toLinear(parseInt(h, 16) / 255)) as Vec3;
-  // WCAG luminance: the strip's applyColor() picks dark ink from ~.179 up (titleBarPage.ts).
-  const light = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] >= 0.179;
-  const sign = direction === 'darker' || (direction === 'auto' && light) ? -1 : 1;
+  const rgb = parseHex(hex);
+  if (!rgb || !(amount > 0)) return hex;
+  const sign = direction === 'darker' || (direction === 'auto' && !isDark(rgb)) ? -1 : 1;
   const [L, a, b] = linearToOklab(rgb);
   const L2 = toeInv(clamp01(toe(L) + (sign * amount) / 100));
   // The largest share of the chroma that still fits in sRGB, by bisection.
@@ -38,6 +47,9 @@ export function toneColor(hex: string, amount: number, direction: ToneDirection)
 }
 
 type Vec3 = [number, number, number];
+
+/** WCAG luminance of a linear colour: the strip's applyColor() picks dark ink from ~.179 up (titleBarPage.ts). */
+const isDark = (rgb: Vec3) => 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] < 0.179;
 
 const clamp01 = (c: number) => Math.max(0, Math.min(1, c));
 const inGamut = (rgb: Vec3) => rgb.every((c) => c >= -1e-4 && c <= 1 + 1e-4);
