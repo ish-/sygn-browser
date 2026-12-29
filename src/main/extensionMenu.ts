@@ -5,7 +5,7 @@ import {
   setSiteAccess, setSiteAccessMode, siteAccess, siteOf, snapshotSiteAccess, type SiteAccess,
 } from './extensionSiteAccess';
 import { isExtensionHidden, setExtensionHidden } from './extensionVisibility';
-import { apiPermissions, restoreRevokedPermissions, revokedPermissions, setPermissionRevoked } from './extensionPermissions';
+import { apiPermissions, restorePermissions, revokedPermissions, setPermissionRevoked, setSearchPagesAllowed, snapshotPermissions } from './extensionPermissions';
 import { extensionDir, extensionOptionsUrl, loadExtensionAgain, notifyExtensionsChanged, reloadExtension } from './installedExtensions';
 import type { TabManager } from './TabManager';
 
@@ -236,8 +236,15 @@ export async function setPermissionFromPage(id: string, permission: string, gran
   const { manifest } = installed(id);
   if (!apiPermissions(manifest).includes(permission)) throw new Error(`It does not ask for ${permission}`);
   if (revokedPermissions(id).includes(permission) === !granted) return;
-  const before = revokedPermissions(id);
-  await changeManifest(id, 'permissions', () => setPermissionRevoked(id, permission, !granted), () => restoreRevokedPermissions(id, before));
+  const before = snapshotPermissions(id);
+  await changeManifest(id, 'permissions', () => setPermissionRevoked(id, permission, !granted), () => restorePermissions(id, before));
+}
+
+/** Let its content scripts onto search results pages (extensionSiteAccess.ts, excludeSearchPages), or not. */
+export async function setSearchPagesFromPage(id: string, allowed: boolean) {
+  installed(id);
+  const before = snapshotPermissions(id);
+  await changeManifest(id, 'search results pages', () => setSearchPagesAllowed(id, allowed), () => restorePermissions(id, before));
 }
 
 /* ────── The menu ────── */

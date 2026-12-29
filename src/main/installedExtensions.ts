@@ -5,9 +5,9 @@ import { uninstallExtension } from 'electron-chrome-web-store';
 import { closeExtensionPopup } from './extensionPopup';
 import { extensionShortcuts, forgetExtensionShortcuts, type ExtensionShortcut } from './extensionCommands';
 import { localizer, readJson } from './extensionLocale';
-import { forgetSiteAccess, originalManifest, prepareManifest, siteAccessDetails, type SiteAccessDetails } from './extensionSiteAccess';
+import { contentScriptsReachSearchPages, forgetSiteAccess, originalManifest, prepareManifest, siteAccessDetails, type SiteAccessDetails } from './extensionSiteAccess';
 import { forgetExtensionVisibility, isExtensionHidden } from './extensionVisibility';
-import { apiPermissions, forgetExtensionPermissions, revokedPermissions } from './extensionPermissions';
+import { apiPermissions, forgetExtensionPermissions, revokedPermissions, searchPagesAllowed } from './extensionPermissions';
 
 export type { ExtensionShortcut };
 
@@ -40,6 +40,11 @@ export interface ExtensionDetails {
   revokedPermissions: string[];
   /** Its site access, set in its menu or on the page (extensionSiteAccess.ts); null when it asks for no site. */
   siteAccess: SiteAccessDetails | null;
+  /**
+   * Whether its content scripts may run on the built-in search engines' results pages: closed by
+   * default, allowed on the page; null when none of them reaches such a page (extensionSiteAccess.ts).
+   */
+  searchPages: 'closed' | 'allowed' | null;
   /** Has a toolbar action (an icon in the title bar strip). */
   hasAction: boolean;
   /** Its icon is left out of the title bar strip (extensionVisibility.ts). */
@@ -178,6 +183,7 @@ function describe(id: string, dir: string, manifest: Manifest, enabled: boolean,
     permissions,
     revokedPermissions: revokedPermissions(id).filter((p) => permissions.includes(p)),
     siteAccess: siteAccessDetails(id, published),
+    searchPages: contentScriptsReachSearchPages(published) ? (searchPagesAllowed(id) ? 'allowed' : 'closed') : null,
     hasAction: Boolean(manifest.action || manifest.browser_action || manifest.page_action),
     hidden: isExtensionHidden(id),
     hasOptions: Boolean(manifest.options_ui?.page || manifest.options_page),

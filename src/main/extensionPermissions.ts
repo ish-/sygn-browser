@@ -7,7 +7,7 @@ import { writeFileAtomic } from './writeFileAtomic';
  * API permissions the user took from an extension on browser://extensions ("tabs", "cookies"…).
  * As with sites (extensionSiteAccess.ts), Electron has no way to withhold a permission at run time,
  * so a revoked permission is left out of the manifest.json the extension loads with
- * (adjustManifest, called from prepareManifest), and the extension is loaded again. The extension
+ * (dropRevokedPermissions, called from prepareManifest), and the extension is loaded again. The extension
  * may not expect it and stop working; the page says so.
  *
  * Chromium enforces what it implements itself (storage, scripting, webRequest,
@@ -17,34 +17,54 @@ import { writeFileAtomic } from './writeFileAtomic';
  * too, for calls and for event listeners, so a permission that is not in the loaded manifest,
  * revoked or never declared, gets nothing.
  *
- * Saved in extension-permissions.json: `{ id: { revoked: ["cookies"] } }`.
+ * Also here: whether the user let the extension's content scripts onto the results pages of the
+ * built-in search engines, which are closed to them by default (extensionSiteAccess.ts,
+ * excludeSearchPages).
+ *
+ * Saved in extension-permissions.json: `{ id: { revoked?: ["cookies"], searchPages?: true } }`.
  */
 
-interface Entry {
-  revoked: string[];
+export interface PermissionsEntry {
+  revoked?: string[];
+  /** Its content scripts may run on search results pages. */
+  searchPages?: true;
 }
 
-let store: Record<string, Entry> | null = null;
+let store: Record<string, PermissionsEntry> | null = null;
 const storeFile = () => path.join(app.getPath('userData'), 'extension-permissions.json');
 
 const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter((p): p is string => typeof p === 'string') : []);
 const isMatchPattern = (p: string) => p === '<all_urls>' || p.includes('://');
 
-function entries(): Record<string, Entry> {
+/** The entry without empty parts, or undefined when nothing is left. */
+function clean(entry: { revoked?: unknown; searchPages?: unknown } | undefined): PermissionsEntry | undefined {
+  const revoked = strings(entry?.revoked);
+  const result: PermissionsEntry = {};
+  if (revoked.length > 0) result.revoked = [...new Set(revoked)];
+  if (entry?.searchPages === true) result.searchPages = true;
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function entries(): Record<string, PermissionsEntry> {
   if (store) return store;
   const saved = readJson(storeFile());
   store = {};
   if (saved && typeof saved === 'object') {
-    for (const [id, entry] of Object.entries(saved as Record<string, { revoked?: unknown }>)) {
-      const revoked = strings(entry?.revoked);
-      if (/^[a-p]{32}$/.test(id) && revoked.length > 0) store[id] = { revoked };
+    for (const [id, entry] of Object.entries(saved as Record<string, { revoked?: unknown; searchPages?: unknown }>)) {
+      const kept = clean(entry);
+      if (/^[a-p]{32}$/.test(id) && kept) store[id] = kept;
     }
   }
   return store;
 }
 
-function save() {
-  writeFileAtomic(storeFile(), JSON.stringify(entries(), null, 2));
+/** Put `entry` in place of the extension's (undefined: none) and save. */
+function put(id: string, entry: PermissionsEntry | undefined) {
+  const all = entries();
+  const kept = clean(entry);
+  if (kept) all[id] = kept;
+  else delete all[id];
+  writeFileAtomic(storeFile(), JSON.stringify(all, null, 2));
 }
 
 /** The API permissions a manifest declares (MV2 lists hosts among them: those are sites). */
@@ -59,31 +79,38 @@ export function revokedPermissions(id: string): string[] {
 
 /** Take a permission away, or give it back; the extension's manifest follows at its next load. */
 export function setPermissionRevoked(id: string, permission: string, revoked: boolean) {
-  const all = entries();
-  const list = new Set(all[id]?.revoked ?? []);
+  const entry = entries()[id];
+  const list = new Set(entry?.revoked ?? []);
   if (revoked) list.add(permission);
   else list.delete(permission);
-  if (list.size > 0) all[id] = { revoked: [...list] };
-  else delete all[id];
-  save();
+  put(id, { ...entry, revoked: [...list] });
 }
 
-/** Put back what revokedPermissions returned, after a reload that failed. */
-export function restoreRevokedPermissions(id: string, revoked: string[]) {
-  const all = entries();
-  if (revoked.length > 0) all[id] = { revoked: [...revoked] };
-  else delete all[id];
-  save();
+/** Its content scripts may run on search results pages. */
+export function searchPagesAllowed(id: string): boolean {
+  return entries()[id]?.searchPages === true;
+}
+
+export function setSearchPagesAllowed(id: string, allowed: boolean) {
+  const { searchPages: _, ...rest } = entries()[id] ?? {};
+  put(id, allowed ? { ...rest, searchPages: true } : rest);
+}
+
+/** The extension's entry as it is, to put back with restorePermissions after a reload that failed. */
+export function snapshotPermissions(id: string): PermissionsEntry | undefined {
+  return structuredClone(entries()[id]);
+}
+
+export function restorePermissions(id: string, snapshot: PermissionsEntry | undefined) {
+  put(id, snapshot);
 }
 
 export function forgetExtensionPermissions(id: string) {
-  if (!entries()[id]) return;
-  delete entries()[id];
-  save();
+  if (entries()[id]) put(id, undefined);
 }
 
 /** Leave the revoked permissions out of `manifest` (a copy about to be written). Returns whether it took any out. */
-export function adjustManifest(id: string, manifest: any): boolean {
+export function dropRevokedPermissions(id: string, manifest: any): boolean {
   const revoked = new Set(entries()[id]?.revoked ?? []);
   if (revoked.size === 0 || !Array.isArray(manifest.permissions)) return false;
   const before = manifest.permissions.length;

@@ -300,6 +300,11 @@
   @apply ml-auto flex items-center gap-1.5 text-xs text-gray-500 cursor-pointer select-none whitespace-nowrap;
 }
 
+/* A checkbox in Details */
+.ExtensionsPage__check {
+  @apply flex items-center gap-1.5 cursor-pointer select-none;
+}
+
 /* Where it may read and change pages (SiteAccess.tsx has the details) */
 .ExtensionsPage__access {
   @apply mt-0.5 text-xs text-gray-500 truncate;

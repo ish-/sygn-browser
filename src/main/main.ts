@@ -13,7 +13,7 @@ import { setupExtensionInstallEvents } from './extensionInstallEvents';
 import { setupExtensionIconPaths } from './extensionIcons';
 import {
   setupExtensionMenu, showExtensionMenu, ensureClickAccess, sendActionClick, clickExtensionAction, setSiteAccessModeFromPage,
-  addSiteFromPage, removeSiteFromPage, setPermissionFromPage,
+  addSiteFromPage, removeSiteFromPage, setPermissionFromPage, setSearchPagesFromPage,
 } from './extensionMenu';
 import { watchExtensionVisibility, hiddenExtensions, setExtensionHidden } from './extensionVisibility';
 import {
@@ -1392,6 +1392,12 @@ ipcMain.handle('extensions:add-site', async (_event, id: unknown, input: unknown
 
 ipcMain.handle('extensions:remove-site', async (_event, id: unknown, rule: unknown, untilQuit: unknown) => {
   if (isExtensionId(id) && typeof rule === 'string') await removeSiteFromPage(id, rule, untilQuit === true);
+  return listInstalledExtensions();
+});
+
+// Its content scripts on search results pages, or not (extensionSiteAccess.ts); the extension restarts if it is on
+ipcMain.handle('extensions:set-search-pages', async (_event, id: unknown, allowed: unknown) => {
+  if (isExtensionId(id)) await setSearchPagesFromPage(id, allowed === true);
   return listInstalledExtensions();
 });
 

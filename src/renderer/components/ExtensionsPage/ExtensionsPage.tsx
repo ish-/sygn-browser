@@ -480,6 +480,29 @@ function ExtensionCard(props: {
             {(access) => <SiteAccess ext={e()} access={access()} onList={props.onList} />}
           </Show>
 
+          {/* Closed by default to its content scripts (src/main/extensionSiteAccess.ts, excludeSearchPages) */}
+          <Show when={e().searchPages}>
+            {(searchPages) => (
+              <>
+                <dt>Search results</dt>
+                <dd>
+                  <label
+                    class="ExtensionsPage__check"
+                    title="Google, DuckDuckGo, Bing, Brave Search, Ecosia, Startpage. Scripts the extension injects itself are not kept off. Changing this restarts it"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={searchPages() === 'allowed'}
+                      disabled={busy()}
+                      onChange={(ev) => void run(() => window.browserAPI.extensionsSetSearchPages(e().id, ev.currentTarget.checked))}
+                    />
+                    Allow on search results pages of the built-in engines
+                  </label>
+                </dd>
+              </>
+            )}
+          </Show>
+
           <dt>Permissions</dt>
           <dd class="--stack">
             <Show when={e().permissions.length > 0} fallback={<span class="ExtensionsPage__none">None</span>}>

@@ -62,7 +62,11 @@ function writeProbe(profile: string, id: string, key: string) {
     background: { service_worker: 'sw.js' },
     permissions: ['storage', 'contextMenus', 'cookies'],
     host_permissions: ['http://127.0.0.1/*'],
-    content_scripts: [{ matches: ['http://127.0.0.1/*'], js: ['content.js'] }],
+    content_scripts: [
+      { matches: ['http://127.0.0.1/*'], js: ['content.js'] },
+      // www.google.com is 127.0.0.1 here (LAUNCH_ARGS)
+      { matches: ['*://www.google.com/*'], js: ['google.js'] },
+    ],
     commands: {
       _execute_action: { suggested_key: { default: 'Ctrl+Shift+9' } },
       probe: { description: 'Probe command', suggested_key: { default: 'Alt+Shift+P' } },
@@ -70,8 +74,12 @@ function writeProbe(profile: string, id: string, key: string) {
     action: {},
   }));
   fs.writeFileSync(path.join(dir, 'content.js'), CONTENT);
+  fs.writeFileSync(path.join(dir, 'google.js'), `document.documentElement.dataset.e2eGoogle = 'ran';`);
   fs.writeFileSync(path.join(dir, 'sw.js'), WORKER);
 }
+
+/** Google's pages come from the test server: search results pages are closed to content scripts. */
+const LAUNCH_ARGS = ['--host-resolver-rules=MAP www.google.com 127.0.0.1'];
 
 let app: App;
 let server: TestServer;
@@ -87,7 +95,7 @@ before(async () => {
   fs.writeFileSync(path.join(profile, 'extension-installs.json'), '{}');
   // Saved by a build from before the Auto-update choice: one list, read as "after the wait"
   fs.writeFileSync(path.join(profile, 'extension-updates.json'), JSON.stringify({ lastCheck: Date.now(), autoUpdate: [probe.id], offers: {}, flags: {}, verdicts: {} }));
-  app = await launch({ profile });
+  app = await launch({ profile, args: LAUNCH_ARGS });
   home = (await app.state()).openOrder[0];
 });
 
@@ -198,7 +206,7 @@ test('Shortcuts: recorded on the page, refused when Sygn has them, taken from an
 
   // Kept across a restart
   await set('Ctrl+Alt+J');
-  app = await app.restart();
+  app = await app.restart({ args: LAUNCH_ARGS });
   home = (await app.state()).openOrder[0];
   await app.poll(async () => (await menuKeys())[PROBE_ITEM] === 'Control+Alt+J', { what: 'the saved keys in the menu after a restart' });
   await app.inTab(await extensionsPage(), (id) => (window as any).browserAPI.extensionsResetShortcut(id, 'probe'), probe.id);
@@ -210,7 +218,7 @@ test('Permissions: one taken away leaves the manifest and is refused, by the lib
     app.inTab(page, (id, permission, granted) => (window as any).browserAPI.extensionsSetPermission(id, permission, granted)
       .then((list: any[]) => list.find((e) => e.id === id).revokedPermissions), probe.id, permission, granted);
   const setCookie = (name: string) => app.eval((ctx, name) => ctx.electron.session.defaultSession.cookies.set({ url: 'http://127.0.0.1/', name, value: '1' }), name);
-  const published = readJson(path.join(probeDir(), 'manifest.json'));
+  const published = readJson(path.join(probeDir(), 'manifest.sygn-original.json'));
 
   let t = await probedTab();
   assert.deepEqual([await ask(t, { cmd: 'storage' }), await ask(t, { cmd: 'cookies' })], [1, true]);
@@ -234,10 +242,43 @@ test('Permissions: one taken away leaves the manifest and is refused, by the lib
 
   await setPermission('cookies', true);
   assert.deepEqual(await setPermission('storage', true), []);
-  assert.deepEqual(readJson(path.join(probeDir(), 'manifest.json')), published);
-  assert.equal(fs.existsSync(path.join(probeDir(), 'manifest.sygn-original.json')), false);
+  // As published but for its Google script, kept off search results pages (next test)
+  assert.deepEqual(readJson(path.join(probeDir(), 'manifest.json')).permissions, published.permissions);
+  assert.deepEqual(readJson(path.join(profile, 'extension-permissions.json')), {});
   t = await probedTab('given-back');
   assert.deepEqual([await ask(t, { cmd: 'storage' }), await ask(t, { cmd: 'cookies' })], [1, true]);
   await setCookie('e2e-c');
   await app.poll(async () => (await ask(t, { cmd: 'lastCookie' })) === 'e2e-c', { what: 'cookies.onChanged again' });
+});
+
+test('Search results pages: closed to content scripts by default, allowed on the page', async () => {
+  const page = await extensionsPage();
+  const google = (p: string) => server.url(p).replace('127.0.0.1', 'www.google.com');
+  server.route('/search', '<!doctype html><title>Results</title>');
+  const state = () => app.inTab(page, (id) => (window as any).browserAPI.extensionsInstalled().then((list: any[]) => list.find((e) => e.id === id).searchPages), probe.id);
+  const scriptRan = async (url: string) => {
+    const t = await app.openTab(url);
+    await new Promise((r) => setTimeout(r, 500));
+    return app.inTab(t, () => document.documentElement.dataset.e2eGoogle === 'ran');
+  };
+  const published = readJson(path.join(probeDir(), 'manifest.sygn-original.json'));
+
+  assert.equal(await state(), 'closed');
+  const scripts = readJson(path.join(probeDir(), 'manifest.json')).content_scripts;
+  assert.equal(scripts[0].exclude_globs, undefined, 'a script on 127.0.0.1 never reaches one');
+  assert.ok(scripts[1].exclude_globs.includes('*://www.google.*/search?*'));
+  const other = await app.openTab(google('/p/about'));
+  await app.poll(() => app.inTab(other, () => document.documentElement.dataset.e2eGoogle === 'ran'), { what: 'the Google script elsewhere on www.google.com' });
+  assert.equal(await scriptRan(google('/search?q=sygn')), false);
+
+  await app.inTab(page, (id) => (window as any).browserAPI.extensionsSetSearchPages(id, true), probe.id);
+  assert.equal(await state(), 'allowed');
+  assert.deepEqual(readJson(path.join(probeDir(), 'manifest.json')), published);
+  assert.equal(fs.existsSync(path.join(probeDir(), 'manifest.sygn-original.json')), false);
+  assert.deepEqual(readJson(path.join(profile, 'extension-permissions.json')), { [probe.id]: { searchPages: true } });
+  await app.poll(() => scriptRan(google('/search?q=allowed')), { what: 'the Google script on a results page once allowed' });
+
+  await app.inTab(page, (id) => (window as any).browserAPI.extensionsSetSearchPages(id, false), probe.id);
+  assert.equal(await state(), 'closed');
+  assert.equal(await scriptRan(google('/search?q=closed')), false);
 });

@@ -2,7 +2,7 @@ import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { readJson } from './extensionLocale';
-import { adjustManifest } from './extensionPermissions';
+import { dropRevokedPermissions, searchPagesAllowed } from './extensionPermissions';
 import { writeFileAtomic } from './writeFileAtomic';
 
 /**
@@ -14,7 +14,7 @@ import { writeFileAtomic } from './writeFileAtomic';
  * sites gets a manifest.json whose host permissions and content script matches are narrowed to
  * those sites, and is loaded again (extensionMenu.ts). The manifest as published is kept beside it
  * in ORIGINAL_MANIFEST; with access to all sites again (and nothing else taken away: the API
- * permissions of extensionPermissions.ts) it goes back. prepareOnLoad wraps
+ * permissions of extensionPermissions.ts, search results pages) it goes back. prepareOnLoad wraps
  * session.extensions.loadExtension, so every load (startup, an install from the Web Store, turning
  * it on, an update) gets its manifest first, and no extension runs a moment with more.
  *
@@ -289,6 +289,63 @@ function narrowManifest(original: any, rules: string[]): any {
   return manifest;
 }
 
+/* ────── Search results pages ────── */
+
+/**
+ * The results pages of the built-in search engines (BUILTIN_SEARCH_ENGINES), as content script
+ * `exclude_globs`: Chromium matches them against the whole URL, `*` for any run of characters and
+ * `?` for one. `www.google.*` takes Google's country domains (and could exclude some other host
+ * named so: no harm). Engines the user added are not covered.
+ */
+export const SEARCH_RESULTS_GLOBS = [
+  '*://www.google.*/search?*',
+  '*://duckduckgo.com/?*',
+  '*://html.duckduckgo.com/html*',
+  '*://www.bing.com/search?*',
+  '*://search.brave.com/search?*',
+  '*://www.ecosia.org/search?*',
+  '*://www.startpage.com/do/dsearch?*',
+  '*://www.startpage.com/sp/search*',
+];
+
+/** Results pages to try a content script's matches on: one that matches none of them never reaches one. */
+const SEARCH_RESULTS_SAMPLES = [
+  'https://www.google.com/search?q=sygn',
+  'https://www.google.de/search?q=sygn',
+  'https://www.google.co.uk/search?q=sygn',
+  'https://duckduckgo.com/?q=sygn',
+  'https://html.duckduckgo.com/html/?q=sygn',
+  'https://www.bing.com/search?q=sygn',
+  'https://search.brave.com/search?q=sygn',
+  'https://www.ecosia.org/search?q=sygn',
+  'https://www.startpage.com/sp/search?query=sygn',
+].map((url) => new URL(url));
+
+const reachesSearchPages = (patterns: string[]) =>
+  SEARCH_RESULTS_SAMPLES.some((url) => patterns.some((pattern) => patternMatchesUrl(pattern, url)));
+
+/** Whether any content script of the manifest runs on a search results page unless kept off them. */
+export function contentScriptsReachSearchPages(manifest: any): boolean {
+  return (Array.isArray(manifest?.content_scripts) ? manifest.content_scripts : []).some((cs: any) => reachesSearchPages(strings(cs?.matches)));
+}
+
+/**
+ * Keep the content scripts that reach search results pages off them, with SEARCH_RESULTS_GLOBS
+ * added to their `exclude_globs`. Returns whether any was changed. Not covered: scripts an
+ * extension injects (`scripting.executeScript`, `registerContentScripts`) and what its host
+ * permissions give it there (`webRequest`, `cookies`).
+ */
+function excludeSearchPages(manifest: any): boolean {
+  if (!Array.isArray(manifest.content_scripts)) return false;
+  let changed = false;
+  for (const cs of manifest.content_scripts) {
+    if (!cs || !reachesSearchPages(strings(cs.matches))) continue;
+    cs.exclude_globs = [...new Set([...strings(cs.exclude_globs), ...SEARCH_RESULTS_GLOBS])];
+    changed = true;
+  }
+  return changed;
+}
+
 /** The manifest as published: the kept original if the extension was ever restricted, else manifest.json. */
 export function originalManifest(dir: string): any {
   return readJson(path.join(dir, ORIGINAL_MANIFEST)) ?? readJson(path.join(dir, 'manifest.json'));
@@ -311,9 +368,10 @@ function allowedRules(id: string, manifest: any): string[] | null {
 }
 
 /**
- * Write the manifest.json the extension in `dir` is to load with: narrowed to its allowed sites and
- * without the API permissions taken from it (extensionPermissions.ts), or the published one when it
- * may read every site and has every permission. Returns whether manifest.json changed.
+ * Write the manifest.json the extension in `dir` is to load with: narrowed to its allowed sites, its
+ * content scripts kept off search results pages unless allowed there, without the API permissions
+ * taken from it (extensionPermissions.ts); or the published one when none of these takes anything
+ * away. Returns whether manifest.json changed.
  */
 export function prepareManifest(id: string, dir: string): boolean {
   const manifestFile = path.join(dir, 'manifest.json');
@@ -322,8 +380,9 @@ export function prepareManifest(id: string, dir: string): boolean {
   if (!original) throw new Error(`${id}: no readable manifest in ${dir}`);
   const rules = allowedRules(id, original);
   const manifest = rules ? narrowManifest(original, rules) : structuredClone(original);
-  const adjusted = adjustManifest(id, manifest);
-  if (!rules && !adjusted) {
+  const searchPages = !searchPagesAllowed(id) && excludeSearchPages(manifest);
+  const revoked = dropRevokedPermissions(id, manifest);
+  if (!rules && !searchPages && !revoked) {
     if (!fs.existsSync(originalFile)) return false;
     writeFileAtomic(manifestFile, fs.readFileSync(originalFile, 'utf8'));
     fs.rmSync(originalFile, { force: true });
