@@ -111,8 +111,8 @@ const BLOCKABLE: Record<string, string> = {
   'display-capture': 'display-capture',
 };
 
-/** Pages that never prompt: extensions (their permissions were shown at install) and DevTools. */
-const TRUSTED_PROTOCOLS = new Set(['chrome-extension:', 'devtools:']);
+/** Pages that never prompt: extensions (their permissions were shown at install), DevTools, and our own pages (appPages.ts). */
+const TRUSTED_PROTOCOLS = new Set(['chrome-extension:', 'devtools:', 'sygn-app:']);
 
 function keyTitle(key: string): string {
   if (key.startsWith(OPEN_EXTERNAL)) return `Open ${key.slice(OPEN_EXTERNAL.length)}: links`;

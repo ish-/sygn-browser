@@ -16,7 +16,7 @@ There is no linter. Tests: [Unit tests](#unit-tests) and [End-to-end tests](#end
 
 ## Build targets
 
-There are three build targets, each with its own Vite config: `vite.main.config.ts`, `vite.preload.config.ts` and `vite.renderer.config.ts`. Main and preload are CJS library builds with `electron` and `better-sqlite3` marked external; main also keeps `electron-chrome-extensions` and `electron-chrome-web-store` external, because they find their own preload files through `require.resolve`. The renderer build uses `base: './'` so that `loadFile` works.
+There are three build targets, each with its own Vite config: `vite.main.config.ts`, `vite.preload.config.ts` and `vite.renderer.config.ts`. Main and preload are CJS library builds with `electron` and `better-sqlite3` marked external; main also keeps `electron-chrome-extensions` and `electron-chrome-web-store` external, because they find their own preload files through `require.resolve`. The renderer build uses `base: './'`, so its assets load relative to `sygn-app://app/index.html`, where main serves `dist/renderer` (`src/main/appPages.ts`).
 
 ## Gotchas
 

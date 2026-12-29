@@ -11,6 +11,7 @@ import { setupExtensions, listExtensions, removeExtension, openPopupWindow, exte
 import { setupExtensionCommands, extensionCommandsMenu, extensionKeys, setExtensionShortcut, resetExtensionShortcut } from './extensionCommands';
 import { setupExtensionInstallEvents } from './extensionInstallEvents';
 import { setupExtensionAsk } from './extensionAsk';
+import { appPageUrl, registerAppScheme, serveAppPages } from './appPages';
 import { setupExtensionIconInk, setupExtensionIconPaths } from './extensionIcons';
 import {
   setupExtensionMenu, showExtensionMenu, ensureClickAccess, sendActionClick, clickExtensionAction, setSiteAccessModeFromPage,
@@ -286,6 +287,9 @@ function debouncedSaveSession() {
 }
 
 const isDev = process.env.NODE_ENV !== 'production';
+
+// Our pages come from sygn-app://, which extensions cannot reach (appPages.ts); its privileges before ready
+registerAppScheme();
 
 // Suppress Electron's security warnings. They are designed for apps that load
 // a single known page, not for a web browser that intentionally loads arbitrary
@@ -768,7 +772,7 @@ function createWindow(opts: { space?: TabManager; bounds?: Partial<Electron.Rect
   if (isDev) {
     uiView.webContents.loadURL('http://localhost:5173');
   } else {
-    uiView.webContents.loadFile(path.join(__dirname, '../renderer/index.html'));
+    uiView.webContents.loadURL(appPageUrl());
   }
 
   mainWindow.on('close', () => {
@@ -1693,6 +1697,7 @@ function loadSession(windows: boolean) {
 }
 
 app.whenReady().then(async () => {
+  serveAppPages();
   if (process.platform === 'darwin') {
     app.dock?.setIcon(APP_ICON);
     // Without these the About panel says "Electron" with Electron's version

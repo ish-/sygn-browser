@@ -1,5 +1,6 @@
 import { app, View, WebContentsView, BrowserWindow, clipboard } from 'electron';
 import * as path from 'path';
+import { appPageUrl } from './appPages';
 import { registerContextMenu } from './contextMenu';
 import { HistoryManager } from './HistoryManager';
 import { trackTab, markActiveTab, moveTrackedTab } from './extensions';
@@ -731,7 +732,7 @@ export class TabManager {
     if (isDev) {
       view.webContents.loadURL(`http://localhost:5173/#/${page}`);
     } else {
-      view.webContents.loadFile(path.join(__dirname, '../renderer/index.html'), { hash: `/${page}` });
+      view.webContents.loadURL(appPageUrl(`/${page}`));
     }
   }
 

@@ -603,8 +603,8 @@ still there; perhaps Electron keeps dynamic scripts across restarts where Chrome
 - Unknown-permission warnings at load (e.g. `fontSettings`, `contextMenus` for Dark Reader) are
   harmless.
 - In dev mode internal pages are `http://localhost:5173`, so `<all_urls>` content scripts also run
-  in our Home/Settings tabs. In production they are `file://`, which extensions cannot reach without
-  `allowFileAccess`.
+  in our Home/Settings tabs. In production they are `sygn-app://app/` (`appPages.ts`), which no match
+  pattern names, so not even an extension allowed file URLs reaches them.
 - No extensions in private windows: Electron loads extensions only into persistent sessions (see [private-windows.md](architecture/private-windows.md)).
 - Unpacked or local extensions are not exposed in the UI (`allowUnpackedExtensions: false`).
 
