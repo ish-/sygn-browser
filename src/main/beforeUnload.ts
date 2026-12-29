@@ -25,6 +25,38 @@ export function markReload(wc: WebContents): void {
   reloading.add(wc);
 }
 
+/** How long a page may take to answer `beforeunload` before navigationStart stops waiting. */
+const ANSWER_TIMEOUT_MS = 1000;
+
+/**
+ * Call before reload(): resolves once that navigation starts. A page with a `beforeunload` handler
+ * is asked first, so it starts later than the call returns; without one, before. Resolves too when
+ * nothing will start: the user chose to stay, the page is gone or does not answer.
+ */
+export function navigationStart(wc: WebContents): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => done(), ANSWER_TIMEOUT_MS);
+    const started = (details: { isMainFrame: boolean }) => { if (details.isMainFrame) done(); };
+    // After watchBeforeUnload's listener, which has the user's answer. The dialog held the timer up.
+    const asked = (event: Electron.Event) => {
+      if (event.defaultPrevented) clearTimeout(timer);
+      else done();
+    };
+    const done = () => {
+      clearTimeout(timer);
+      if (!wc.isDestroyed()) {
+        wc.off('did-start-navigation', started);
+        wc.off('will-prevent-unload', asked);
+        wc.off('destroyed', done);
+      }
+      resolve();
+    };
+    wc.on('did-start-navigation', started);
+    wc.on('will-prevent-unload', asked);
+    wc.once('destroyed', done);
+  });
+}
+
 function hostOf(url: string): string {
   try { return new URL(url).host || url; } catch { return url; }
 }

@@ -4,6 +4,7 @@ import { appPageUrl } from './appPages';
 import { registerContextMenu } from './contextMenu';
 import { HistoryManager } from './HistoryManager';
 import { trackTab, markActiveTab, moveTrackedTab } from './extensions';
+import { closePopupsOver } from './extensionPopup';
 import { privateExtensionsPartition } from './privateExtensions';
 import { onTitleBarFocus, setTitleBarInfo, titleBarContents, titleBarInset, TitleBarAction } from './windowControls';
 import { pageColor } from './pageColor';
@@ -46,6 +47,20 @@ function internalPageTitle(url: string): string {
 
 function originOf(url: string): string {
   try { return new URL(url).origin; } catch { return url; }
+}
+
+/**
+ * Whether a same-document navigation from `before` to `after` (navHistory) opened another page: the
+ * page pushed an entry, or back/forward moved, to a URL that differs by more than its fragment. Not
+ * a replaceState, which pages also call as they scroll. A full history drops its oldest entry at a
+ * push and keeps its index: the entry before the current one tells then.
+ */
+function openedAnotherPage(before: TabData['navHistory'], after: TabData['navHistory']): boolean {
+  const from = before.currentIndex;
+  const to = after.currentIndex;
+  if (to === from && after.entries[to - 1] === before.entries[from - 1]) return false;
+  const page = (url: string | undefined) => url?.split('#')[0];
+  return page(after.entries[to]) !== page(before.entries[from]);
 }
 
 export interface TabData {
@@ -359,6 +374,7 @@ export class TabManager {
     keepSwitcher = keepSwitcher && shown?.currentMode === 'tab-switcher';
     if (shown && shown !== this) shown.detach(keepSwitcher);
     this.bindWindow(win, uiView);
+    this.closeExtensionPopups();
     if (keepSwitcher) this.currentMode = 'tab-switcher';
     const content = win.contentView;
     const front = this.activeTabId ? this.tabs.get(this.activeTabId)?.view : undefined;
@@ -894,8 +910,10 @@ export class TabManager {
         const t = owner().tabs.get(id);
         // A subframe's fragment change is not the tab's: only the main frame moves the tab.
         if (t && isMainFrame) {
+          const before = t.navHistory;
           t.url = url;
           owner().syncNavHistory(t);
+          if (id === owner().activeTabId && openedAnotherPage(before, t.navHistory)) owner().closeExtensionPopups();
           if (isMainFrame && id === owner().activeTabId) owner().recordLocation();
           owner().broadcastTabsUpdate();
           owner().onStateChange();
@@ -973,6 +991,10 @@ export class TabManager {
       this.loadInternalPage(view, tab.url);
     }
 
+    // At the start, not when the next page commits: a popup opened while the page loads stays.
+    view.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+      if (isMainFrame && !isSameDocument && id === owner().activeTabId) owner().closeExtensionPopups();
+    });
     // The page stays in use beside the find bar, and may have the keyboard: Escape closes the bar
     // from there too.
     view.webContents.on('focus', () => {
@@ -1256,6 +1278,11 @@ export class TabManager {
         this.hideUi();
         this.onStateChange();
     }
+  }
+
+  /** The page in front goes, or another comes in front: the extension popups opened over it close. */
+  private closeExtensionPopups() {
+    if (this.mainWindow) closePopupsOver(this.mainWindow);
   }
 
   public reloadActiveTab(ignoreCache: boolean = false) {
@@ -1570,6 +1597,7 @@ export class TabManager {
     this.endPendingShow(false, cover?.id);
 
     this.activeTabId = id;
+    this.closeExtensionPopups();
     this.updateTitleBar();
 
     // Update switch history: move to front (MRU)

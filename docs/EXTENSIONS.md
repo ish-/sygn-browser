@@ -87,6 +87,13 @@ Things to know when changing this code:
   `prefers-color-scheme: dark` in a light system too, from its first paint and until it closes
   (`Emulation.setEmulatedMedia` through the popup's own debugger, `preferDarkScheme`). On a light
   title bar it keeps the system's scheme. Tested in `tests/e2e/extensionTheme.test.ts`.
+  - A popup belongs to the page it was opened over and closes when that page goes
+    (`TabManager.closeExtensionPopups` → `closePopupsOver`): the tab in front starts to load another
+    document (a link, the omnibar, back/forward, a reload, one the extension itself asks for too),
+    another tab or space comes in front of the window, or the page opens another page of its own
+    (`pushState`, back/forward within the document). Not at a `replaceState` or a change of the
+    fragment alone, nor for what background tabs do. It closes as the load starts, so a popup opened
+    while a page loads stays. Tested in `tests/e2e/extensionPopup.test.ts`.
   - Overlay `Enter` → `extensionsOpenPopup` → `openPopupWindow`, which accepts only a page of that
     same extension, then opens the window below the palette's top-left corner.
   - `chrome.action.openPopup()` from an extension still makes the library create its `PopupView`.
@@ -324,7 +331,8 @@ instead of `browserAction.activate('contextmenu')`. Everything it sets is also s
   that is off only gets the new choice saved; it applies when it is turned on.
 - **A click** on a restricted extension (its icon, the overlay's Enter, its `_execute_action` keys)
   on a page it asks for but may not read gives it that site until quit (`ensureClickAccess`), as
-  Chrome gives it the tab: reload of the extension and the page, a notice, then the popup opens or
+  Chrome gives it the tab: reload of the extension and the page, a notice, then the popup opens
+  (once that reload has started, `navigationStart` in `beforeUnload.ts`: its start closes popups) or
   `action.onClicked` goes out once the new worker listens (`whenListening`, at most 3 s). Clicks
   without a popup therefore go through main (`extensions:click` → `sendActionClick`, which waits for
   the reloaded worker's `browserAction.onClicked` listener), not straight to the library. These
@@ -726,7 +734,8 @@ its own into the profile (with a `key`, since the loader takes no unpacked exten
 that it loads and is listed, its content script runs on its site only, the worker's messages carry
 the tab, `onInstalled` gives install and, after a new version and a restart, update with the
 version before, `chrome.tabs.query`, `create` and `remove` keep both orderings whole, and the DNR
-gap above. Not in it: the Web Store install, popups, context menus, updates over the network.
+gap above. Not in it: the Web Store install, context menus, updates over the network; popups have
+`tests/e2e/extensionPopup.test.ts` (when they close) and `extensionTheme.test.ts` (their colours).
 
 By hand, test against an isolated profile, never your real `userData`. Drive the app through CDP:
 

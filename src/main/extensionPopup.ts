@@ -18,7 +18,8 @@ import { frameIsDark, onTitleBarColorChange, titleBarColor, titleBarInset } from
  * electron-chrome-extensions creates its own frameless, unmovable popup that
  * closes on blur. extensions.ts destroys that one as soon as it is created and
  * opens the same URL here instead. Unlike a Chrome popup, this window stays
- * open when it loses focus.
+ * open when it loses focus; it closes when the page it was opened over goes
+ * (closePopupsOver).
  */
 
 /** The element the popup belongs to, relative to the parent's content area. */
@@ -36,7 +37,7 @@ const ANCHOR_GAP = 5;
 const INITIAL = { width: 360, height: 480 };
 
 /** Open popups by extension and session: a private window's copy has popups of its own (privateExtensions.ts). */
-const openPopups = new Map<string, { session: Electron.Session; win: BrowserWindow }[]>();
+const openPopups = new Map<string, { session: Electron.Session; parent: BrowserWindow; win: BrowserWindow }[]>();
 
 const popupOf = (extensionId: string, ses: Electron.Session) => openPopups.get(extensionId)?.find((p) => p.session === ses)?.win;
 
@@ -53,6 +54,14 @@ export function isExtensionPopupWindow(extensionId: string, win: BrowserWindow):
  */
 export function closeExtensionPopup(extensionId: string, ses?: Electron.Session) {
   for (const p of openPopups.get(extensionId) ?? []) if ((!ses || p.session === ses) && !p.win.isDestroyed()) p.win.close();
+}
+
+/**
+ * Close every extension's popup opened from `parent`: the page in front there, which they were
+ * opened over, is going (TabManager: it navigates or reloads, or another tab or space comes in front).
+ */
+export function closePopupsOver(parent: BrowserWindow) {
+  for (const p of [...openPopups.values()].flat()) if (p.parent === parent && !p.win.isDestroyed()) p.win.close();
 }
 
 /**
@@ -165,7 +174,7 @@ export function openExtensionPopup(opts: {
   // The page's colour (setting 'page') is sampled once it stops loading.
   page.on('did-stop-loading', updateStrip);
 
-  openPopups.set(opts.extensionId, [...(openPopups.get(opts.extensionId) ?? []), { session: ses, win }]);
+  openPopups.set(opts.extensionId, [...(openPopups.get(opts.extensionId) ?? []), { session: ses, parent: opts.parent, win }]);
   win.on('closed', () => {
     stopFollowingColor();
     const left = (openPopups.get(opts.extensionId) ?? []).filter((p) => p.win !== win);

@@ -1,4 +1,5 @@
 import { BrowserWindow, Menu, MenuItem, session, type BaseWindow, type MenuItemConstructorOptions } from 'electron';
+import { navigationStart } from './beforeUnload';
 import { localizer } from './extensionLocale';
 import {
   addSiteRule, asksForSites, asksForUrl, dayGrantEnd, grantUntilQuit, hasAccess, onDayGrantsExpired, originalManifest, removeSiteRule,
@@ -151,7 +152,13 @@ async function changeForPage(win: BrowserWindow, id: string, change: (url: strin
   try {
     const reloaded = await changeSiteAccess(id, () => change(url, manifest));
     // Its content scripts reach the page, or leave it, only with a new document
-    if (reloaded && (before || (asks && hasAccess(id, url, manifest)))) manager.reloadActiveTab();
+    if (reloaded && (before || (asks && hasAccess(id, url, manifest)))) {
+      const wc = manager.activeWebContents();
+      const started = wc && navigationStart(wc);
+      manager.reloadActiveTab();
+      // A popup the click opens next would close as the reload starts (TabManager.closeExtensionPopups)
+      await started;
+    }
     return reloaded;
   } catch (err) {
     manager.showToast(`${displayName(ext)}: site access not changed`, errorText(err));
