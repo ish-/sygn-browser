@@ -2,6 +2,7 @@ import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { readJson } from './extensionLocale';
+import { adjustManifest } from './extensionPermissions';
 import { writeFileAtomic } from './writeFileAtomic';
 
 /**
@@ -12,7 +13,8 @@ import { writeFileAtomic } from './writeFileAtomic';
  * activeTab grant on a click). So the only lever is the manifest: an extension restricted to some
  * sites gets a manifest.json whose host permissions and content script matches are narrowed to
  * those sites, and is loaded again (extensionMenu.ts). The manifest as published is kept beside it
- * in ORIGINAL_MANIFEST; with access to all sites again it goes back. prepareOnLoad wraps
+ * in ORIGINAL_MANIFEST; with access to all sites again (and nothing else taken away: the API
+ * permissions of extensionPermissions.ts) it goes back. prepareOnLoad wraps
  * session.extensions.loadExtension, so every load (startup, an install from the Web Store, turning
  * it on, an update) gets its manifest first, and no extension runs a moment with more.
  *
@@ -309,8 +311,9 @@ function allowedRules(id: string, manifest: any): string[] | null {
 }
 
 /**
- * Write the manifest.json the extension in `dir` is to load with: narrowed to its allowed sites,
- * or the published one when it may read every site. Returns whether manifest.json changed.
+ * Write the manifest.json the extension in `dir` is to load with: narrowed to its allowed sites and
+ * without the API permissions taken from it (extensionPermissions.ts), or the published one when it
+ * may read every site and has every permission. Returns whether manifest.json changed.
  */
 export function prepareManifest(id: string, dir: string): boolean {
   const manifestFile = path.join(dir, 'manifest.json');
@@ -318,14 +321,16 @@ export function prepareManifest(id: string, dir: string): boolean {
   const original = originalManifest(dir);
   if (!original) throw new Error(`${id}: no readable manifest in ${dir}`);
   const rules = allowedRules(id, original);
-  if (!rules) {
+  const manifest = rules ? narrowManifest(original, rules) : structuredClone(original);
+  const adjusted = adjustManifest(id, manifest);
+  if (!rules && !adjusted) {
     if (!fs.existsSync(originalFile)) return false;
     writeFileAtomic(manifestFile, fs.readFileSync(originalFile, 'utf8'));
     fs.rmSync(originalFile, { force: true });
     return true;
   }
   if (!fs.existsSync(originalFile)) writeFileAtomic(originalFile, fs.readFileSync(manifestFile, 'utf8'));
-  const next = JSON.stringify(narrowManifest(original, rules), null, 2);
+  const next = JSON.stringify(manifest, null, 2);
   if (fs.readFileSync(manifestFile, 'utf8') === next) return false;
   writeFileAtomic(manifestFile, next);
   return true;

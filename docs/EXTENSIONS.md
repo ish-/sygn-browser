@@ -40,6 +40,7 @@ switched to MIT (commit `62d7a6a` in samuelmaddock/electron-browser-shell).
 | `src/main/extensionUpdates.ts` | Updates: asks the Web Store's update server, offers newer versions on the page, installs one when asked or by the extension's Auto-update option. State in `userData/extension-updates.json`, packages in `userData/Extension Updates/`. See Updates below. |
 | `src/main/crx.ts` | CRX3 verification as Chrome does it (developer and Web Store signatures) and a zip reader that refuses paths outside the target folder. |
 | `src/main/extensionSiteAccess.ts` | Site access ("This Can Read and Change Site Data"): the saved choice (`userData/extension-site-access.json`), the default (a click for extensions that ask for every site), grants of a click until quit, site rules typed on the page, and the narrowed `manifest.json` each load gets (`prepareOnLoad`, `prepareManifest`). See Site access below. |
+| `src/main/extensionPermissions.ts` | API permissions taken from an extension on the page (`userData/extension-permissions.json`), left out of the `manifest.json` `prepareManifest` writes; `enforceLibraryPermissions` makes the library's router refuse `cookies`, `contextMenus`, `notifications` and `webNavigation` to an extension whose loaded manifest lacks them. See Permissions below. |
 | `src/main/extensionMenu.ts` | An extension's right-click menu (title bar icon, overlay row), which replaces the library's; changing site access from the menu or the page (reload of the extension, from the menu also of the page in front); the grant of a click on a restricted extension. |
 | `src/main/extensionVisibility.ts` | Extensions hidden from the title bar strip (`userData/extension-title-bar.json`): Hide from Title Bar in the menu, In title bar on the page. |
 | `src/main/extensionPopup.ts` | Action popups as small windows with the browser's title bar strip (see Popups below). |
@@ -281,6 +282,36 @@ instead of `browserAction.activate('contextmenu')`. Everything it sets is also s
   the strip (main pushes `hiddenExtensions` with the strip's `update()`); the overlay still lists
   them, and their menu there or the page shows them again.
 
+### Permissions (`extensionPermissions.ts`)
+
+Chrome lets no one take an API permission from an installed extension; Sygn does, on the page. As
+with sites, Electron cannot withhold one at run time, so a permission taken away is left out of the
+`manifest.json` the extension loads with: `prepareManifest` narrows the sites, then
+`adjustManifest` drops the revoked permissions, and keeps the published manifest in
+`ORIGINAL_MANIFEST` until nothing is taken away. The change loads the extension again
+(`setPermissionFromPage` in `extensionMenu.ts`, through the same path as site access, with the old
+state put back if the load fails); an extension that is off gets it when turned on. Saved in
+`extension-permissions.json`, `{ id: { revoked: [...] } }`, kept across updates (an update's new
+manifest is prepared as it loads) and dropped on uninstall.
+
+What a missing permission does depends on who implements the API:
+- Chromium's own (`storage`, `scripting`, `webRequest`, `declarativeNetRequest`, `management`…):
+  the namespace is gone from `chrome` (`chrome.storage` is `undefined`).
+- electron-chrome-extensions' (`cookies`, `contextMenus`, `notifications`, `webNavigation`, `tabs`,
+  `windows`, `action`): its preload puts them in every extension and its router checked only
+  `nativeMessaging`. `enforceLibraryPermissions` sets the router's own `handler.permission` on the
+  handlers of `cookies.*`, `contextMenus.*`, `notifications.*` and `webNavigation.*`, so a call from
+  an extension whose loaded manifest lacks the permission is refused (the library's preload logs it
+  and answers `undefined`), and wraps `router.addListener` so such an extension gets none of their
+  events. This holds for permissions never declared too: before, any extension could read every
+  cookie through `chrome.cookies`. `tabs`, `windows` and `action` need no permission in Chrome;
+  the `tabs` permission's gate on `url` and `title` is not enforced (the library gives them to all).
+  The handlers and `addListener` are internals, checked at start: a library update that changes them
+  logs an error and leaves those APIs open, as before.
+
+`chrome.permissions.getAll` and `contains` follow the loaded manifest, so a revoked permission reads
+as not granted; `runtime.getManifest()` returns the narrowed manifest.
+
 ### The overlay (`Cmd+Shift+E`)
 
 Type to filter, `↑/↓` to select, `Enter` to activate (opens the popup or fires
@@ -307,6 +338,9 @@ What the extension's menu sets is set here too, for extensions on or off:
 - Under the description, one line on where it reads and changes pages now ("when you click it",
   "127.0.0.1; elsewhere when you click it", "all sites", with the sites a click gave it until quit).
 - **In title bar** (extensions with an action), beside Auto-update: Hide from Title Bar unchecked.
+- In **Details**, **Permissions**: each API permission it asks for as published; a click takes one
+  away (struck out) or gives it back, and the extension restarts if it is on (see Permissions below).
+  A line under them says the extension may not work without one.
 - In **Details** (`src/renderer/components/SiteAccess`): **Site access** with Chrome's three choices
   (When you click it / On specific sites / On all sites; noted when it is the default), **Asks for**
   (its host and content script patterns as published, "All sites" for any host), **Allowed sites**
@@ -383,6 +417,7 @@ Tested 2026-12-16 and 2026-12-17 on Electron 45.8.0, macOS, built app, isolated 
 | `chrome.omnibox` with a probe MV3 extension (2026-12-20; keyword `tt`, suggests after 150 ms; scratch build, fresh profile) | ✅ `tt` → "Tab Omnibox Test" hint; Tab → chip, `onInputStarted`, default row from `setDefaultSuggestion`; typing `a&b` → `onInputChanged` per keystroke, rows with `<match>`, `<url>`, `<dim>` and `&amp;` drawn as styled text; ↓ + Enter → `onInputEntered(content, 'newForegroundTab')` from ⌘T, and the extension's `tabs.create` opened it in front. `tt` + Space enters as Tab does; Backspace at the start → `tt` back as text and `onInputCancelled`; Escape → `onInputCancelled`. In the worker `Object.isFrozen(chrome)`, `chrome.runtime === browser.runtime`, `onInstalled` still ours |
 | The same probe without a shortcut (2026-12-20; `searchExtensionKeywords` `''`, scratch build) | ✅ `ab`: no rows of it, not started; `abc`, `abc x`, `exam`, `go abc` (trigger `tab`): its two rows between history and `Search "…"`, which stayed selected (since search suggestions they are ranked with the other rows, below the top one), one `onInputChanged` per pause; `example.org`, `ab cd`, `/Users/x`: none. ↓ pressed before its answer stayed on the same history row after it. Enter on its row → `onInputEntered(content, 'newForegroundTab')`, no `onInputCancelled` after; ⌘Enter → `newBackgroundTab`, the tab it made read `hidden`; Escape → `onInputCancelled`. On the settings page: Edit Shortcut… refused `go` (Google), `RD` (Raindrop.io), `a b`; took `om`; Use Its Own Shortcut dropped the setting; Suggest in Every Search set `''` and the row showed None; an engine could then take `tt` |
 | Shortcuts on the page (2026-12-29; `tests/e2e/extensionControls.test.ts`, a probe with `_execute_action` ⇧⌘9 and `probe` ⌥⇧P, macOS) | ✅ a click on `probe`'s keys and ⌃⌥J pressed (`sendInputEvent`) → the menu item bound to `Control+Alt+J`, the file `{ id: { probe: "Control+Alt+J" } }`. ⌘T refused as New Tab, ⌘C as Copy, ⇧J as needing a modifier. ⇧⌘9 moved from `_execute_action` (`tookFrom`), which then showed it struck through, taken by the probe; × left `probe` none (`null`) and the action got its keys back; ↺ gave back ⌥⇧P and emptied the file. Kept across a restart. Not tested: Windows/Linux, a real keypress from the keyboard, an extension's keys taken by a later Sygn hotkey |
+| Permissions taken away (2026-12-29; `tests/e2e/extensionControls.test.ts`, a probe asking for `storage`, `contextMenus`, `cookies`, macOS) | ✅ before: `storage.local` and `cookies.getAll` answered, `cookies.onChanged` came for a cookie set in the session, `notifications.getAll` (never asked for) answered `undefined`. Without `cookies`: `manifest.json` lost it, the published one kept in `manifest.sygn-original.json`, `extension-permissions.json` `{ id: { revoked: ["cookies"] } }`; `cookies.getAll` answered `undefined`, no `onChanged` for a new cookie. Without `storage`: `chrome.storage` undefined in the worker. Both given back: `manifest.json` equal to the published one, the kept copy gone, both APIs and `onChanged` back. Not tried: real extensions without a permission, `webNavigation` and `contextMenus` refused (same code path as `cookies`), an update while one is taken away, Windows/Linux |
 | Raindrop.io 6.8.7 `rd` (same profile, not signed in to Raindrop) | ✅ `chrome.omnibox` present, its default suggestion "Search" shown; Enter from ⌘L on `browser://home` → `newForegroundTab`, Raindrop opened `app.raindrop.io/…/sygn%20test` (its login page here). Its suggestions (bookmarks found by its server) not seen: without an account its `onInputChanged` never calls `suggest` |
 | `action.setIcon` with `runtime.getURL()` paths (Web Scrobbler's state icons) | ❌ before `extensionIcons.ts`: `crx://extension-icon` answered 200 with 0 bytes, a broken image in the title bar that never changed; ✅ after: paths stored as `/icons/action_playing_*.png`, a 38 × 38 PNG served and drawn by the title bar strip |
 

@@ -13,7 +13,7 @@ import { setupExtensionInstallEvents } from './extensionInstallEvents';
 import { setupExtensionIconPaths } from './extensionIcons';
 import {
   setupExtensionMenu, showExtensionMenu, ensureClickAccess, sendActionClick, clickExtensionAction, setSiteAccessModeFromPage,
-  addSiteFromPage, removeSiteFromPage,
+  addSiteFromPage, removeSiteFromPage, setPermissionFromPage,
 } from './extensionMenu';
 import { watchExtensionVisibility, hiddenExtensions, setExtensionHidden } from './extensionVisibility';
 import {
@@ -1392,6 +1392,12 @@ ipcMain.handle('extensions:add-site', async (_event, id: unknown, input: unknown
 
 ipcMain.handle('extensions:remove-site', async (_event, id: unknown, rule: unknown, untilQuit: unknown) => {
   if (isExtensionId(id) && typeof rule === 'string') await removeSiteFromPage(id, rule, untilQuit === true);
+  return listInstalledExtensions();
+});
+
+// An API permission taken away or given back (extensionPermissions.ts); the extension restarts if it is on
+ipcMain.handle('extensions:set-permission', async (_event, id: unknown, permission: unknown, granted: unknown) => {
+  if (isExtensionId(id) && typeof permission === 'string') await setPermissionFromPage(id, permission, granted === true);
   return listInstalledExtensions();
 });
 

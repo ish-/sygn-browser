@@ -254,6 +254,19 @@
   @apply px-1.5 py-0.5 rounded bg-gray-200/70 text-gray-600 font-mono text-[11px] break-all;
 }
 
+/* Permissions: a click takes one away or gives it back (src/main/extensionPermissions.ts) */
+.ExtensionsPage__chip.--toggle {
+  @apply border border-transparent cursor-pointer hover:bg-gray-300/70 disabled:cursor-default disabled:opacity-60;
+}
+
+.ExtensionsPage__chip.--revoked {
+  @apply bg-transparent border-dashed border-gray-300 text-gray-400 line-through hover:bg-gray-100;
+}
+
+.ExtensionsPage__permissions-note {
+  @apply text-amber-700;
+}
+
 .ExtensionsPage__none {
   @apply text-gray-400;
 }

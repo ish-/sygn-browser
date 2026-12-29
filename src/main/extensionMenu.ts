@@ -5,6 +5,7 @@ import {
   setSiteAccess, setSiteAccessMode, siteAccess, siteOf, snapshotSiteAccess, type SiteAccess,
 } from './extensionSiteAccess';
 import { isExtensionHidden, setExtensionHidden } from './extensionVisibility';
+import { apiPermissions, restoreRevokedPermissions, revokedPermissions, setPermissionRevoked } from './extensionPermissions';
 import { extensionDir, extensionOptionsUrl, loadExtensionAgain, notifyExtensionsChanged, reloadExtension } from './installedExtensions';
 import type { TabManager } from './TabManager';
 
@@ -90,13 +91,12 @@ function whenListening(id: string, eventName: string): Promise<void> {
 /* ────── Changing site access ────── */
 
 /**
- * Apply `change` to the saved site access and load the extension with it, if it is on. If it does
- * not load, the old state is put back and loaded, and the error thrown. Resolves with whether the
- * extension was loaded again.
+ * Apply `change` to what the extension's manifest is prepared from (extensionSiteAccess.ts) and load
+ * the extension with it, if it is on. If it does not load, `undo` puts the old state back, which is
+ * loaded, and the error thrown. Resolves with whether the extension was loaded again.
  */
-async function changeSiteAccess(id: string, change: () => void): Promise<boolean> {
+async function changeManifest(id: string, what: string, change: () => void, undo: () => void): Promise<boolean> {
   const ext = loaded(id);
-  const snapshot = snapshotSiteAccess(id);
   change();
   if (!ext) {
     // Off: its manifest follows when it is turned on (prepareOnLoad)
@@ -106,11 +106,16 @@ async function changeSiteAccess(id: string, change: () => void): Promise<boolean
   try {
     return await reloadExtension(id);
   } catch (err) {
-    console.error(`[Extensions] ${ext.name}: site access not changed:`, err);
-    restoreSiteAccess(id, snapshot);
+    console.error(`[Extensions] ${ext.name}: ${what} not changed:`, err);
+    undo();
     await loadExtensionAgain(id, ext.path).catch((again) => console.error(`[Extensions] ${ext.name} did not load again:`, again));
     throw err;
   }
+}
+
+function changeSiteAccess(id: string, change: () => void): Promise<boolean> {
+  const snapshot = snapshotSiteAccess(id);
+  return changeManifest(id, 'site access', change, () => restoreSiteAccess(id, snapshot));
 }
 
 /**
@@ -224,6 +229,15 @@ export async function addSiteFromPage(id: string, input: string) {
 export async function removeSiteFromPage(id: string, rule: string, untilQuit: boolean) {
   const { manifest } = installed(id);
   await changeSiteAccess(id, () => removeSiteRule(id, rule, untilQuit, manifest));
+}
+
+/** Take an API permission it declares away (extensionPermissions.ts), or give it back. */
+export async function setPermissionFromPage(id: string, permission: string, granted: boolean) {
+  const { manifest } = installed(id);
+  if (!apiPermissions(manifest).includes(permission)) throw new Error(`It does not ask for ${permission}`);
+  if (revokedPermissions(id).includes(permission) === !granted) return;
+  const before = revokedPermissions(id);
+  await changeManifest(id, 'permissions', () => setPermissionRevoked(id, permission, !granted), () => restoreRevokedPermissions(id, before));
 }
 
 /* ────── The menu ────── */

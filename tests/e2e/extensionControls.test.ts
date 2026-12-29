@@ -15,14 +15,29 @@ import { TestServer } from './lib/server.ts';
 
 const NAME = 'E2E Controls Probe';
 
-const CONTENT = `document.documentElement.dataset.e2eControls = 'ran';`;
+/** Runs on 127.0.0.1 and passes the page's postMessage on to the worker. */
+const CONTENT = `
+document.documentElement.dataset.e2eControls = 'ran';
+window.addEventListener('message', async (e) => {
+  if (e.source !== window || !e.data || e.data.to !== 'probe') return;
+  let reply;
+  try { reply = await chrome.runtime.sendMessage(e.data); } catch (err) { reply = { error: String(err) }; }
+  window.postMessage({ from: 'probe', id: e.data.id, reply }, '*');
+});`;
 
+/**
+ * The library's APIs answer a call they refuse with undefined (its preload logs the error), so
+ * `cookies` says whether an array came back. Cookies changed in the session are kept as they arrive.
+ */
 const WORKER = `
+chrome.cookies.onChanged.addListener((change) => { if (!change.removed) chrome.storage.local.set({ lastCookie: change.cookie.name }); });
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     switch (msg.cmd) {
       case 'storage': await chrome.storage.local.set({ x: 1 }); return (await chrome.storage.local.get('x')).x;
-      case 'menus': return new Promise((resolve) => chrome.contextMenus.removeAll(() => resolve(chrome.runtime.lastError ? String(chrome.runtime.lastError.message) : 'ok')));
+      case 'cookies': return Array.isArray(await chrome.cookies.getAll({}));
+      case 'notifications': return (await chrome.notifications.getAll()) !== undefined;
+      case 'lastCookie': return (await chrome.storage.local.get('lastCookie')).lastCookie ?? null;
     }
   })().then(reply, (err) => reply({ error: String(err) }));
   return true;
@@ -45,7 +60,7 @@ function writeProbe(profile: string, id: string, key: string) {
     version: '1.0',
     key,
     background: { service_worker: 'sw.js' },
-    permissions: ['storage', 'contextMenus'],
+    permissions: ['storage', 'contextMenus', 'cookies'],
     host_permissions: ['http://127.0.0.1/*'],
     content_scripts: [{ matches: ['http://127.0.0.1/*'], js: ['content.js'] }],
     commands: {
@@ -93,6 +108,31 @@ beforeEach(async () => {
 
 /** browser://extensions, where window.browserAPI has the page's calls. */
 const extensionsPage = () => app.openTab('browser://extensions');
+
+/** Asks the probe's worker, through its content script in tab `tab`. */
+function ask<T = any>(tab: string, msg: Record<string, unknown>): Promise<T> {
+  return app.inTab(tab, (msg) => new Promise((resolve) => {
+    const id = Math.random();
+    const timer = setTimeout(() => resolve({ error: 'no answer from the probe' }), 5000);
+    addEventListener('message', function on(e) {
+      if (e.data?.from !== 'probe' || e.data.id !== id) return;
+      clearTimeout(timer);
+      removeEventListener('message', on);
+      resolve(e.data.reply);
+    });
+    postMessage({ ...msg, to: 'probe', id }, '*');
+  }), msg) as Promise<T>;
+}
+
+/** A tab on 127.0.0.1 once the content script ran: after a reload of the extension, the scripts of open pages have lost it. */
+async function probedTab(name = 'probed'): Promise<string> {
+  const t = await app.openTab(server.url(`/p/${name}`));
+  await app.poll(() => app.inTab(t, () => document.documentElement.dataset.e2eControls === 'ran'), { what: 'the content script' });
+  return t;
+}
+
+const probeDir = () => path.join(profile, 'Extensions', probe.id, '1.0_0');
+const readJson = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 test('Auto-update: a list saved before reads as after the wait; the choice is saved as a mode', async () => {
   const page = await extensionsPage();
@@ -162,4 +202,42 @@ test('Shortcuts: recorded on the page, refused when Sygn has them, taken from an
   home = (await app.state()).openOrder[0];
   await app.poll(async () => (await menuKeys())[PROBE_ITEM] === 'Control+Alt+J', { what: 'the saved keys in the menu after a restart' });
   await app.inTab(await extensionsPage(), (id) => (window as any).browserAPI.extensionsResetShortcut(id, 'probe'), probe.id);
+});
+
+test('Permissions: one taken away leaves the manifest and is refused, by the library’s APIs too; given back, the published manifest returns', async () => {
+  const page = await extensionsPage();
+  const setPermission = (permission: string, granted: boolean) =>
+    app.inTab(page, (id, permission, granted) => (window as any).browserAPI.extensionsSetPermission(id, permission, granted)
+      .then((list: any[]) => list.find((e) => e.id === id).revokedPermissions), probe.id, permission, granted);
+  const setCookie = (name: string) => app.eval((ctx, name) => ctx.electron.session.defaultSession.cookies.set({ url: 'http://127.0.0.1/', name, value: '1' }), name);
+  const published = readJson(path.join(probeDir(), 'manifest.json'));
+
+  let t = await probedTab();
+  assert.deepEqual([await ask(t, { cmd: 'storage' }), await ask(t, { cmd: 'cookies' })], [1, true]);
+  assert.equal(await ask(t, { cmd: 'notifications' }), false, 'notifications, never asked for, are refused');
+  await setCookie('e2e-a');
+  await app.poll(async () => (await ask(t, { cmd: 'lastCookie' })) === 'e2e-a', { what: 'cookies.onChanged' });
+
+  assert.deepEqual(await setPermission('cookies', false), ['cookies']);
+  assert.deepEqual(readJson(path.join(probeDir(), 'manifest.json')).permissions, ['storage', 'contextMenus']);
+  assert.deepEqual(readJson(path.join(probeDir(), 'manifest.sygn-original.json')), published);
+  assert.deepEqual(readJson(path.join(profile, 'extension-permissions.json')), { [probe.id]: { revoked: ['cookies'] } });
+  t = await probedTab('after-cookies');
+  assert.equal(await ask(t, { cmd: 'cookies' }), false);
+  await setCookie('e2e-b');
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(await ask(t, { cmd: 'lastCookie' }), 'e2e-a', 'no cookies.onChanged without the permission');
+
+  assert.deepEqual(await setPermission('storage', false), ['cookies', 'storage']);
+  t = await probedTab('after-storage');
+  assert.match(String((await ask(t, { cmd: 'storage' }))?.error), /undefined/);
+
+  await setPermission('cookies', true);
+  assert.deepEqual(await setPermission('storage', true), []);
+  assert.deepEqual(readJson(path.join(probeDir(), 'manifest.json')), published);
+  assert.equal(fs.existsSync(path.join(probeDir(), 'manifest.sygn-original.json')), false);
+  t = await probedTab('given-back');
+  assert.deepEqual([await ask(t, { cmd: 'storage' }), await ask(t, { cmd: 'cookies' })], [1, true]);
+  await setCookie('e2e-c');
+  await app.poll(async () => (await ask(t, { cmd: 'lastCookie' })) === 'e2e-c', { what: 'cookies.onChanged again' });
 });

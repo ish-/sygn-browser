@@ -481,11 +481,31 @@ function ExtensionCard(props: {
           </Show>
 
           <dt>Permissions</dt>
-          <dd>
+          <dd class="--stack">
             <Show when={e().permissions.length > 0} fallback={<span class="ExtensionsPage__none">None</span>}>
               <div class="ExtensionsPage__chips">
-                <For each={e().permissions}>{(permission) => <span class="ExtensionsPage__chip">{permission}</span>}</For>
+                <For each={e().permissions}>
+                  {(permission) => {
+                    const revoked = () => e().revokedPermissions.includes(permission);
+                    return (
+                      <button
+                        class={`ExtensionsPage__chip --toggle${revoked() ? ' --revoked' : ''}`}
+                        aria-pressed={!revoked()}
+                        disabled={busy()}
+                        title={revoked() ? `Give ${permission} back` : `Take ${permission} away: the extension may stop working`}
+                        onClick={() => void run(() => window.browserAPI.extensionsSetPermission(e().id, permission, revoked()))}
+                      >
+                        {permission}
+                      </button>
+                    );
+                  }}
+                </For>
               </div>
+              <span class={e().revokedPermissions.length > 0 ? 'ExtensionsPage__permissions-note' : 'ExtensionsPage__none'}>
+                {e().revokedPermissions.length > 0
+                  ? 'Struck out: taken away. The extension may not work without them; a click gives one back.'
+                  : 'Click one to take it away. The extension restarts, and may not work without it.'}
+              </span>
             </Show>
           </dd>
 

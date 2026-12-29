@@ -6,6 +6,7 @@ import { openExtensionPopup, type PopupAnchorRect } from './extensionPopup';
 import { extensionsDir, uninstallInstalledExtension } from './installedExtensions';
 import { asksForAllSites, prepareOnLoad } from './extensionSiteAccess';
 import { setupExtensionOmnibox } from './extensionOmnibox';
+import { enforceLibraryPermissions } from './extensionPermissions';
 import type { TabManager } from './TabManager';
 
 /**
@@ -138,6 +139,8 @@ export async function setupExtensions(host: ExtensionsHost): Promise<void> {
 
   // chrome.omnibox's calls, before any extension loads: workers call setDefaultSuggestion as they start
   setupExtensionOmnibox(extensions, host);
+  // cookies, contextMenus, notifications, webNavigation only with their permission, before workers listen
+  enforceLibraryPermissions(extensions);
 
   // Extension icons in the overlay are served from crx://extension-icon/…
   ElectronChromeExtensions.handleCRXProtocol(ses);

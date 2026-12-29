@@ -1,0 +1,132 @@
+import { app } from 'electron';
+import * as path from 'path';
+import { readJson } from './extensionLocale';
+import { writeFileAtomic } from './writeFileAtomic';
+
+/**
+ * API permissions the user took from an extension on browser://extensions ("tabs", "cookies"…).
+ * As with sites (extensionSiteAccess.ts), Electron has no way to withhold a permission at run time,
+ * so a revoked permission is left out of the manifest.json the extension loads with
+ * (adjustManifest, called from prepareManifest), and the extension is loaded again. The extension
+ * may not expect it and stop working; the page says so.
+ *
+ * Chromium enforces what it implements itself (storage, scripting, webRequest,
+ * declarativeNetRequest…) from the loaded manifest. electron-chrome-extensions puts its APIs
+ * (cookies, contextMenus, notifications, webNavigation, tabs, windows, action) in every extension
+ * and only checks `nativeMessaging`: enforceLibraryPermissions makes its router check the others
+ * too, for calls and for event listeners, so a permission that is not in the loaded manifest,
+ * revoked or never declared, gets nothing.
+ *
+ * Saved in extension-permissions.json: `{ id: { revoked: ["cookies"] } }`.
+ */
+
+interface Entry {
+  revoked: string[];
+}
+
+let store: Record<string, Entry> | null = null;
+const storeFile = () => path.join(app.getPath('userData'), 'extension-permissions.json');
+
+const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter((p): p is string => typeof p === 'string') : []);
+const isMatchPattern = (p: string) => p === '<all_urls>' || p.includes('://');
+
+function entries(): Record<string, Entry> {
+  if (store) return store;
+  const saved = readJson(storeFile());
+  store = {};
+  if (saved && typeof saved === 'object') {
+    for (const [id, entry] of Object.entries(saved as Record<string, { revoked?: unknown }>)) {
+      const revoked = strings(entry?.revoked);
+      if (/^[a-p]{32}$/.test(id) && revoked.length > 0) store[id] = { revoked };
+    }
+  }
+  return store;
+}
+
+function save() {
+  writeFileAtomic(storeFile(), JSON.stringify(entries(), null, 2));
+}
+
+/** The API permissions a manifest declares (MV2 lists hosts among them: those are sites). */
+export function apiPermissions(manifest: any): string[] {
+  return strings(manifest?.permissions).filter((p) => !isMatchPattern(p));
+}
+
+/** The permissions taken from the extension. */
+export function revokedPermissions(id: string): string[] {
+  return [...(entries()[id]?.revoked ?? [])];
+}
+
+/** Take a permission away, or give it back; the extension's manifest follows at its next load. */
+export function setPermissionRevoked(id: string, permission: string, revoked: boolean) {
+  const all = entries();
+  const list = new Set(all[id]?.revoked ?? []);
+  if (revoked) list.add(permission);
+  else list.delete(permission);
+  if (list.size > 0) all[id] = { revoked: [...list] };
+  else delete all[id];
+  save();
+}
+
+/** Put back what revokedPermissions returned, after a reload that failed. */
+export function restoreRevokedPermissions(id: string, revoked: string[]) {
+  const all = entries();
+  if (revoked.length > 0) all[id] = { revoked: [...revoked] };
+  else delete all[id];
+  save();
+}
+
+export function forgetExtensionPermissions(id: string) {
+  if (!entries()[id]) return;
+  delete entries()[id];
+  save();
+}
+
+/** Leave the revoked permissions out of `manifest` (a copy about to be written). Returns whether it took any out. */
+export function adjustManifest(id: string, manifest: any): boolean {
+  const revoked = new Set(entries()[id]?.revoked ?? []);
+  if (revoked.size === 0 || !Array.isArray(manifest.permissions)) return false;
+  const before = manifest.permissions.length;
+  manifest.permissions = manifest.permissions.filter((p: unknown) => typeof p !== 'string' || !revoked.has(p));
+  return manifest.permissions.length !== before;
+}
+
+/* ────── The library's APIs ────── */
+
+/** Namespaces of electron-chrome-extensions that Chrome gives only with a permission of the same name. */
+const GATED = new Set(['cookies', 'contextMenus', 'notifications', 'webNavigation']);
+
+/** The parts of electron-chrome-extensions' router used here (`#ctx.router`), not public API. */
+interface Router {
+  session: Electron.Session;
+  handlers: Map<string, { permission?: string }>;
+  addListener(listener: unknown, extensionId: string, eventName: string): void;
+}
+
+/**
+ * Make the library's router refuse calls to the GATED namespaces from an extension whose loaded
+ * manifest lacks the permission (its own check, `handler.permission`), and leave out its event
+ * listeners there. Checked at start: a library update that changes the router logs an error, and
+ * those APIs stay open to every extension, as before.
+ */
+export function enforceLibraryPermissions(library: unknown) {
+  const router = (library as { ctx?: { router?: Partial<Router> } } | null)?.ctx?.router;
+  if (!(router?.handlers instanceof Map) || typeof router.addListener !== 'function' || !router.session) {
+    console.error('[Extensions] electron-chrome-extensions internals changed: permissions of its APIs are not checked');
+    return;
+  }
+  for (const [name, handler] of router.handlers) {
+    const namespace = name.split('.')[0];
+    if (GATED.has(namespace) && !handler.permission) handler.permission = namespace;
+  }
+  const add = router.addListener.bind(router);
+  const ses = router.session;
+  router.addListener = (listener, extensionId, eventName) => {
+    const namespace = String(eventName).split('.')[0];
+    if (GATED.has(namespace)) {
+      const permissions = ses.extensions.getExtension(extensionId)?.manifest?.permissions;
+      if (!Array.isArray(permissions) || !permissions.includes(namespace)) return;
+    }
+    add(listener, extensionId, eventName);
+  };
+}

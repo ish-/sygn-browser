@@ -7,6 +7,7 @@ import { extensionShortcuts, forgetExtensionShortcuts, type ExtensionShortcut } 
 import { localizer, readJson } from './extensionLocale';
 import { forgetSiteAccess, originalManifest, prepareManifest, siteAccessDetails, type SiteAccessDetails } from './extensionSiteAccess';
 import { forgetExtensionVisibility, isExtensionHidden } from './extensionVisibility';
+import { apiPermissions, forgetExtensionPermissions, revokedPermissions } from './extensionPermissions';
 
 export type { ExtensionShortcut };
 
@@ -33,8 +34,10 @@ export interface ExtensionDetails {
   /** PNG data URL (the page's CSP allows no other images); '' when there is no usable icon. */
   icon: string;
   manifestVersion: number;
-  /** API permissions: "storage", "tabs"… */
+  /** API permissions it asks for, as published: "storage", "tabs"… */
   permissions: string[];
+  /** Those taken from it on the page (extensionPermissions.ts). */
+  revokedPermissions: string[];
   /** Its site access, set in its menu or on the page (extensionSiteAccess.ts); null when it asks for no site. */
   siteAccess: SiteAccessDetails | null;
   /** Has a toolbar action (an icon in the title bar strip). */
@@ -159,14 +162,11 @@ function iconDataUrl(dir: string, manifest: Manifest): string {
   return '';
 }
 
-const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter((p): p is string => typeof p === 'string') : []);
-const isMatchPattern = (p: string) => p === '<all_urls>' || p.includes('://');
-
 function describe(id: string, dir: string, manifest: Manifest, enabled: boolean, loadedName?: string): ExtensionDetails {
   const t = localizer(dir, manifest);
-  const permissions = strings(manifest.permissions);
-  // Its sites as published: manifest.json is narrowed while its site access is restricted
+  // Its sites and permissions as published: manifest.json is narrowed while they are restricted
   const published: Manifest = originalManifest(dir) ?? manifest;
+  const permissions = apiPermissions(published);
   return {
     id,
     name: t(loadedName || manifest.name || id),
@@ -175,7 +175,8 @@ function describe(id: string, dir: string, manifest: Manifest, enabled: boolean,
     enabled,
     icon: iconDataUrl(dir, manifest),
     manifestVersion: manifest.manifest_version ?? 2,
-    permissions: permissions.filter((p) => !isMatchPattern(p)), // MV2 lists hosts among the permissions
+    permissions,
+    revokedPermissions: revokedPermissions(id).filter((p) => permissions.includes(p)),
     siteAccess: siteAccessDetails(id, published),
     hasAction: Boolean(manifest.action || manifest.browser_action || manifest.page_action),
     hidden: isExtensionHidden(id),
@@ -316,6 +317,7 @@ export async function uninstallInstalledExtension(id: string): Promise<void> {
     forgetSiteAccess(id);
     forgetExtensionVisibility(id);
     forgetExtensionShortcuts(id);
+    forgetExtensionPermissions(id);
   } finally {
     changed();
   }
