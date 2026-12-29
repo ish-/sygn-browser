@@ -58,6 +58,41 @@ describe('history', () => {
     assert.deepEqual((await all()).filter((v) => v.url.startsWith('browser:') || v.url.startsWith('file:')), []);
   });
 
+  test('in the overlay the checkbox, and the space around it, selects; the rest of the row opens the page', async () => {
+    await app.command('view.history');
+    /** Clicks the row of `/titled`, `x` px from its left edge, halfway down (from the right edge if negative). */
+    const clickRow = (x: number) => app.inOverlay((x) => {
+      const row = Array.from(document.querySelectorAll('.History__entry')).find((r) => r.textContent!.includes('A Distinct Title'))!;
+      row.scrollIntoView({ block: 'center' });
+      const r = row.getBoundingClientRect();
+      (document.elementFromPoint(x < 0 ? r.right + x : r.left + x, r.top + r.height / 2) as HTMLElement).click();
+      return row.querySelector<HTMLInputElement>('.History__checkbox')!.checked;
+    }, x);
+    const row = await app.poll(() => app.inOverlay(() => {
+      const row = Array.from(document.querySelectorAll('.History__entry')).find((r) => r.textContent!.includes('A Distinct Title'));
+      if (!row) return null;
+      const box = (s: string) => row.querySelector(s)!.getBoundingClientRect();
+      return {
+        twoLines: box('.History__entry-url').top >= box('.History__entry-title').bottom,
+        time: row.querySelector('.History__entry-time')!.textContent!,
+        date: new Date().toLocaleDateString([], { day: 'numeric', month: 'short' }),
+      };
+    }), { what: 'the row in the overlay' });
+    assert.equal(row.twoLines, true, 'the address is under the title');
+    assert.ok(row.time.includes(row.date), `${row.time} has the date ${row.date}`);
+
+    const before = await app.state();
+    assert.equal(await clickRow(20), true, 'on the checkbox');
+    assert.equal(await clickRow(4), false, 'beside it');
+    assert.equal(await app.eval((ctx) => ctx.uiMode()), 'history');
+    assert.equal((await app.state()).tabs.length, before.tabs.length, 'selecting opens nothing');
+
+    await clickRow(-20);
+    const s = await app.poll(async () => { const s = await app.state(); return s.tabs.length === before.tabs.length + 1 && s; }, { what: 'the tab' });
+    assert.equal(await app.waitForLoad(s.activeTabId!), server.url('/titled'));
+    assert.equal(await app.eval((ctx) => ctx.uiMode()), 'hidden');
+  });
+
   test('delete removes one entry; clear removes all', async () => {
     const [visit] = await search('Distinct');
     await app.inOverlay((id) => (window as any).browserAPI.historyDelete([id]), visit.id);

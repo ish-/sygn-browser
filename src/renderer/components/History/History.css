@@ -85,24 +85,28 @@
 
 /* ─── Select-all row ─── */
 .History__select-all {
-  @apply flex items-center gap-3 px-3 py-2 mb-1 rounded-lg hover:bg-gray-100 cursor-pointer select-none;
+  @apply flex w-fit items-center gap-3 px-3 py-2 mb-1 rounded-lg hover:bg-gray-100 cursor-pointer select-none;
 }
 
 .History__select-all-label {
   @apply text-xs font-medium text-gray-500;
 }
 
-/* ─── Entry row ─── */
+/* ─── Entry row: the checkbox selects, the rest opens the page ─── */
 .History__entry {
-  @apply flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-white/60 transition-colors cursor-default;
-}
-
-.History__entry:hover .History__entry-open {
-  opacity: 1;
+  @apply flex items-stretch rounded-lg hover:bg-white/60 transition-colors;
 }
 
 .History__entry.--selected {
   @apply bg-blue-50/60;
+}
+
+.History__check {
+  @apply flex items-center px-3 shrink-0 cursor-pointer;
+}
+
+.History__entry-link {
+  @apply flex-1 flex items-center gap-3 min-w-0 py-2 pr-3 rounded-lg text-left cursor-pointer;
 }
 
 .History__checkbox {
@@ -114,11 +118,11 @@
 }
 
 .History__entry-body {
-  @apply flex-1 flex items-center gap-3 min-w-0;
+  @apply flex-1 flex flex-col min-w-0;
 }
 
 .History__entry-title {
-  @apply text-sm text-gray-800 truncate max-w-md;
+  @apply text-sm text-gray-800 truncate;
 }
 
 .History__entry-title mark {
@@ -126,7 +130,7 @@
 }
 
 .History__entry-url {
-  @apply text-xs text-gray-400 truncate flex-1;
+  @apply text-xs text-gray-400 truncate;
 }
 
 .History__entry-url mark {
@@ -135,10 +139,6 @@
 
 .History__entry-time {
   @apply text-xs text-gray-400 whitespace-nowrap shrink-0;
-}
-
-.History__entry-open {
-  @apply opacity-0 text-xs text-blue-500 hover:text-blue-700 hover:underline cursor-pointer whitespace-nowrap shrink-0 transition-opacity;
 }
 
 /* ─── Empty state ─── */

@@ -20,9 +20,16 @@ interface DateGroup {
   entries: HistoryEntry[];
 }
 
-function formatTime(ts: number): string {
+/** The date and time of a visit; the year only when it is not this one. */
+function formatVisit(ts: number): string {
   const d = new Date(ts);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleString([], {
+    day: 'numeric',
+    month: 'short',
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 function getDateLabel(dateStr: string): string {
@@ -220,18 +227,17 @@ export function History() {
           }
         >
           {/* Global select-all */}
-          <div class="History__select-all" onClick={toggleSelectAll}>
+          <label class="History__select-all">
             <input
               type="checkbox"
               class="History__checkbox"
               checked={allSelected()}
-              onClick={(e) => e.stopPropagation()}
               onChange={toggleSelectAll}
             />
             <span class="History__select-all-label">
               Select all ({displayEntries().length} items)
             </span>
-          </div>
+          </label>
 
           <For each={groups()}>
             {(group) => (
@@ -245,44 +251,36 @@ export function History() {
                   {(entry) => {
                     const matches = () => matchMap().get(entry.id);
                     return (
-                      <div
-                        class={`History__entry ${selected().has(entry.id) ? '--selected' : ''}`}
-                        onClick={() => toggleSelect(entry.id)}
-                      >
-                        <input
-                          type="checkbox"
-                          class="History__checkbox"
-                          checked={selected().has(entry.id)}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={() => toggleSelect(entry.id)}
-                        />
-                        <div class="History__favicon">
-                          <PageKindIcon url={entry.url} size={14} />
-                        </div>
-                        <div class="History__entry-body">
-                          <span class="History__entry-title">
-                            <HighlightedText
-                              text={entry.title || pageAddress(entry.url)}
-                              indices={matches()?.title}
-                            />
+                      <div class={`History__entry ${selected().has(entry.id) ? '--selected' : ''}`}>
+                        {/* Wider than the checkbox: a near miss must not open the page */}
+                        <label class="History__check">
+                          <input
+                            type="checkbox"
+                            class="History__checkbox"
+                            checked={selected().has(entry.id)}
+                            onChange={() => toggleSelect(entry.id)}
+                          />
+                        </label>
+                        <button type="button" class="History__entry-link" onClick={() => openEntry(entry.url)}>
+                          <span class="History__favicon">
+                            <PageKindIcon url={entry.url} size={14} />
                           </span>
-                          <span class="History__entry-url">
-                            <HighlightedText
-                              text={pageAddress(entry.url)}
-                              indices={matches()?.url}
-                            />
+                          <span class="History__entry-body">
+                            <span class="History__entry-title">
+                              <HighlightedText
+                                text={entry.title || pageAddress(entry.url)}
+                                indices={matches()?.title}
+                              />
+                            </span>
+                            <span class="History__entry-url">
+                              <HighlightedText
+                                text={pageAddress(entry.url)}
+                                indices={matches()?.url}
+                              />
+                            </span>
                           </span>
-                        </div>
-                        <span class="History__entry-time">{formatTime(entry.visitTime)}</span>
-                        <span
-                          class="History__entry-open"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openEntry(entry.url);
-                          }}
-                        >
-                          Open
-                        </span>
+                          <span class="History__entry-time">{formatVisit(entry.visitTime)}</span>
+                        </button>
                       </div>
                     );
                   }}
