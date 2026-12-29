@@ -8,6 +8,8 @@ import { asksForAllSites, prepareOnLoad } from './extensionSiteAccess';
 import { setupExtensionOmnibox } from './extensionOmnibox';
 import { enforceLibraryPermissions } from './extensionPermissions';
 import { setupExtensionIconInk, setupExtensionIconPaths } from './extensionIcons';
+import { agreeToPractices, fetchPrivacyPractices, practicesText } from './extensionPrivacy';
+import type { PrivacyPractices } from './privacyPractices';
 import type { TabManager } from './TabManager';
 
 /**
@@ -75,7 +77,12 @@ function windowFor(host: ExtensionsHost, windowId?: number): BrowserWindow {
   return (usable(byId) ? byId : null) || (usable(focused) ? focused : null) || BrowserWindow.getAllWindows().find((w) => usable(w) && host.getManager(w)) || host.createWindow([]);
 }
 
+/**
+ * Before an install from the Web Store: what it can do, where it reads pages, and the data it
+ * handles as its listing discloses it (extensionPrivacy.ts). Add extension agrees to that data.
+ */
 async function confirmInstall(details: {
+  id: string;
   localizedName: string;
   manifest: chrome.runtime.Manifest;
   icon: Electron.NativeImage;
@@ -83,6 +90,14 @@ async function confirmInstall(details: {
 }): Promise<{ action: 'allow' | 'deny' }> {
   const manifest = details.manifest as chrome.runtime.Manifest & { host_permissions?: string[] };
   const permissions = [...(manifest.permissions ?? []), ...(manifest.host_permissions ?? [])].map(String);
+  let practices: PrivacyPractices | null = null;
+  let practicesError: string | undefined;
+  try {
+    practices = await fetchPrivacyPractices(details.id);
+  } catch (err) {
+    practicesError = err instanceof Error ? err.message : String(err);
+    console.warn(`[Extensions] Privacy practices of ${details.id} not read:`, practicesError);
+  }
   const options: Electron.MessageBoxOptions = {
     type: 'question',
     buttons: ['Add extension', 'Cancel'],
@@ -93,13 +108,16 @@ async function confirmInstall(details: {
       permissions.length > 0 ? `It can:\n${permissions.map((p) => `• ${p}`).join('\n')}` : '',
       // The default of extensionSiteAccess.ts
       asksForAllSites(manifest) ? 'It asks for every site: it will read and change a site only when you click it there, until you allow more in its menu or on browser://extensions.' : '',
+      practicesText(practices, practicesError),
     ].filter(Boolean).join('\n\n') || undefined,
     icon: details.icon.isEmpty() ? undefined : details.icon,
   };
   const { response } = details.browserWindow
     ? await dialog.showMessageBox(details.browserWindow, options)
     : await dialog.showMessageBox(options);
-  return { action: response === 0 ? 'allow' : 'deny' };
+  if (response !== 0) return { action: 'deny' };
+  if (practices) agreeToPractices(details.id, practices);
+  return { action: 'allow' };
 }
 
 /** What every session with extensions gets: the library, its checks, crx://, our preload, our popups. */

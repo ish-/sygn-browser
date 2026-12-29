@@ -32,6 +32,15 @@ type UpdateStatus =
 type ExtensionUpdateEntry = ExtensionUpdatesState['extensions'][string];
 
 const formatDay = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+/** The data the user agreed to, from the extension's Web Store listing (src/main/extensionPrivacy.ts). */
+function dataAgreedText(agreed: ExtensionDetails['dataAgreed']): string {
+  if (!agreed) return 'Not agreed to yet: the next update shows what its Web Store listing says';
+  const when = agreed.at ? ` (agreed ${formatDay(agreed.at)})` : '';
+  if (agreed.kind === 'none') return `None, its developer says${when}`;
+  if (agreed.kind === 'undisclosed') return `Its developer says nothing about it${when}`;
+  return `${agreed.handles.join(', ')}${when}`;
+}
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** Google's verdicts from the update check, worst first. */
@@ -349,6 +358,18 @@ function ExtensionCard(props: {
                     {autoUpdate() !== 'off' ? '. Auto-update leaves this one to you' : ''}
                   </div>
                 </Show>
+                <Show when={u().dataAdded.length > 0}>
+                  <div class="ExtensionsPage__update-added">
+                    Handles data you did not agree to, its Web Store listing says: {u().dataAdded.join(', ')}. Updating agrees
+                    {autoUpdate() !== 'off' ? '; Auto-update leaves this one to you' : ''}
+                  </div>
+                </Show>
+                <Show when={u().dataError}>
+                  <div class="ExtensionsPage__update-added">
+                    What data it handles could not be read from the Web Store ({u().dataError})
+                    {autoUpdate() !== 'off' ? '. Auto-update leaves this one to you' : ''}
+                  </div>
+                </Show>
                 <Show when={u().error}>
                   <div class="ExtensionsPage__error">Cannot be installed: {u().error}</div>
                 </Show>
@@ -390,7 +411,12 @@ function ExtensionCard(props: {
           <button
             class="ExtensionsPage__btn --primary"
             disabled={busy()}
-            title={offer()!.added.length > 0 ? `Also allows: ${offer()!.added.join(', ')}` : undefined}
+            title={
+              [
+                offer()!.added.length > 0 ? `Also allows: ${offer()!.added.join(', ')}` : '',
+                offer()!.dataAdded.length > 0 ? `Agrees to the data it handles: ${offer()!.dataAdded.join(', ')}` : '',
+              ].filter(Boolean).join('. ') || undefined
+            }
             onClick={installUpdate}
           >
             Update to {offer()!.version}
@@ -502,6 +528,10 @@ function ExtensionCard(props: {
               </>
             )}
           </Show>
+
+          {/* What the user agreed to before installing or updating (src/main/extensionPrivacy.ts) */}
+          <dt>Data it handles</dt>
+          <dd>{dataAgreedText(e().dataAgreed)}</dd>
 
           {/* Chrome's "Allow in Incognito", off by default (src/main/privateExtensions.ts) */}
           <dt>Private windows</dt>

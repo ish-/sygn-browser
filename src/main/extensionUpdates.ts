@@ -9,6 +9,8 @@ import {
 } from './installedExtensions';
 import { writeFileAtomic } from './writeFileAtomic';
 import { originalManifest } from './extensionSiteAccess';
+import { agreeToPractices, agreedPractices, fetchPrivacyPractices } from './extensionPrivacy';
+import { newlyHandled, type PrivacyPractices } from './privacyPractices';
 
 /**
  * Updates of Web Store extensions: offered on browser://extensions, never installed unasked.
@@ -28,7 +30,8 @@ import { originalManifest } from './extensionSiteAccess';
  *   setting, as pnpm's minimumReleaseAge): a newer version in between restarts the count, and a
  *   version the store stopped offering is dropped; `now` as soon as it is offered and verified.
  *   An update that adds permissions or sites, or an extension Google flags, is never installed by
- *   itself.
+ *   itself; nor one whose Web Store listing names a kind of data the user did not agree to, or
+ *   whose listing could not be read (extensionPrivacy.ts), read again at every check.
  * - Google's verdicts in the same answer are acted on as Chrome does
  *   (chrome/browser/extensions/omaha_attributes_handler.cc, extension_registrar.cc):
  *   `_malware` turns the extension off, and it cannot be turned on while the verdict stands;
@@ -95,6 +98,12 @@ interface Offer {
   file?: string;
   /** Permissions, sites and messaging origins the new manifest has and the installed one does not. */
   added?: string[];
+  /** The listing's privacy practices at the last check (extensionPrivacy.ts). */
+  practices?: PrivacyPractices;
+  /** The kinds of data they name that the user did not agree to. */
+  dataAdded?: string[];
+  /** Why the listing could not be read at the last check. */
+  dataError?: string;
   /** Why it cannot be installed: download or verification failure. */
   error?: string;
 }
@@ -117,6 +126,10 @@ export interface ExtensionUpdateInfo {
   /** When it was first offered, ms. */
   since: number;
   added: string[];
+  /** Kinds of data its listing names that the user did not agree to (extensionPrivacy.ts): installing it agrees. */
+  dataAdded: string[];
+  /** Its listing's privacy practices could not be read. */
+  dataError?: string;
   /** Downloaded and verified: Update installs it at once. */
   ready: boolean;
   error?: string;
@@ -219,11 +232,13 @@ export function extensionUpdatesState(): ExtensionUpdatesState {
   }
   for (const [id, offer] of Object.entries(state.offers)) {
     const mode = autoUpdateMode(id);
-    const auto = mode !== 'off' && !offer.added?.length && !offer.error && !isFlagged(id);
+    const auto = mode !== 'off' && !offer.added?.length && !offer.error && !isFlagged(id) && dataAgreed(offer);
     entry(id).update = {
       version: offer.version,
       since: offer.firstSeen,
       added: offer.added ?? [],
+      dataAdded: offer.dataAdded ?? [],
+      dataError: offer.dataError,
       ready: Boolean(offer.file) && !offer.error,
       error: offer.error,
       autoAt: auto ? (mode === 'now' ? offer.firstSeen : offer.firstSeen + days * DAY_MS) : undefined,
@@ -525,6 +540,17 @@ async function runCheck(): Promise<void> {
         console.warn(`[Extensions] Update ${ext.id} ${version} not staged:`, offer.error);
       }
     }
+    // The data its listing names now, against what the user agreed to
+    try {
+      offer.practices = await fetchPrivacyPractices(ext.id);
+      offer.dataAdded = newlyHandled(agreedPractices(ext.id), offer.practices);
+      offer.dataError = undefined;
+    } catch (err) {
+      offer.practices = undefined;
+      offer.dataAdded = undefined;
+      offer.dataError = err instanceof Error ? err.message : String(err);
+      console.warn(`[Extensions] Privacy practices of ${ext.id} not read:`, offer.dataError);
+    }
   }
   await cleanUpdatesDir();
 
@@ -543,10 +569,13 @@ async function runCheck(): Promise<void> {
   }
 }
 
-/** Ready, verified, adding nothing, and of an extension Google does not flag. */
+/** Its listing was read, and names no kind of data the user did not agree to. */
+const dataAgreed = (offer: Offer) => Boolean(offer.practices) && !offer.dataAdded?.length;
+
+/** Ready, verified, adding nothing, of an extension Google does not flag, handling no data not agreed to. */
 function mayInstallByItself(id: string): boolean {
   const offer = state.offers[id];
-  return Boolean(offer?.file) && !offer.error && !offer.added?.length && !isFlagged(id);
+  return Boolean(offer?.file) && !offer.error && !offer.added?.length && !isFlagged(id) && dataAgreed(offer);
 }
 
 /* ────── Installing ────── */
@@ -592,6 +621,8 @@ export async function installExtensionUpdate(id: string): Promise<void> {
       await fs.promises.rm(ext.path, { recursive: true, force: true });
     });
     delete state.offers[id];
+    // Installed having been shown them (the page, or nothing new for Auto-update)
+    if (offer.practices) agreeToPractices(id, offer.practices);
     await fs.promises.rm(path.join(updatesDir(), offer.file), { force: true });
   } finally {
     installing.delete(id);

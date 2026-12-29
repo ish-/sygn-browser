@@ -97,6 +97,11 @@ before(async () => {
   probe = newKey();
   writeProbe(profile, probe.id, probe.key);
   fs.writeFileSync(path.join(profile, 'extension-installs.json'), '{}');
+  // Agreed to at install (extensionPrivacy.ts); an entry that is not an extension ID is dropped
+  fs.writeFileSync(path.join(profile, 'extension-privacy.json'), JSON.stringify({
+    [probe.id]: { kind: 'some', handles: ['Website content'], at: Date.UTC(2026, 11, 1) },
+    'not-an-id': { kind: 'none', handles: [] },
+  }));
   // Saved by a build from before the Auto-update choice: one list, read as "after the wait"
   fs.writeFileSync(path.join(profile, 'extension-updates.json'), JSON.stringify({ lastCheck: Date.now(), autoUpdate: [probe.id], offers: {}, flags: {}, verdicts: {} }));
   app = await launch({ profile, args: LAUNCH_ARGS });
@@ -150,6 +155,17 @@ async function probedTab(name = 'probed'): Promise<string> {
 
 const probeDir = () => path.join(profile, 'Extensions', probe.id, '1.0_0');
 const readJson = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'));
+
+test('Data it handles: what was agreed to at install shows on the page', async () => {
+  const page = await extensionsPage();
+  const details = await app.inTab(page, (id) => (window as any).browserAPI.extensionsInstalled().then((list: any[]) => list.find((e) => e.id === id)), probe.id);
+  assert.deepEqual(details.dataAgreed, { kind: 'some', handles: ['Website content'], at: Date.UTC(2026, 11, 1) });
+  await app.inTab(page, (name) => {
+    const card = Array.from(document.querySelectorAll('.ExtensionsPage__item')).find((c) => c.textContent!.includes(name))!;
+    Array.from(card.querySelectorAll('button')).find((b) => b.textContent === 'Details')!.click();
+  }, NAME);
+  await app.poll(() => app.inTab(page, () => document.body.innerText.includes('Website content (agreed')), { what: 'the Data it handles row' });
+});
 
 test('Auto-update: a list saved before reads as after the wait; the choice is saved as a mode', async () => {
   const page = await extensionsPage();

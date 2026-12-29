@@ -189,7 +189,8 @@ the update asks for do.
   `manifest.json` must carry the offered version, and is compared with the installed one: new
   `permissions`, `optional_permissions`, `host_permissions`, `optional_host_permissions`, content
   script `matches` and `externally_connectable` matches are listed as what the update adds. The date
-  a version was first offered is kept; it restarts when the offered version changes.
+  a version was first offered is kept; it restarts when the offered version changes. At every check
+  the extension's Web Store listing is read too, for the data it handles (see Data it handles).
 - **Install.** **Update to X** on the card, or Auto-update (below). The package is verified again,
   unzipped into `Extension Updates/`, `manifest.key` set to the developer key (as the library does,
   so the unpacked extension keeps its ID), moved to `Extensions/<id>/<version>_0`, the old version
@@ -203,8 +204,9 @@ the update asks for do.
     therefore never updates by itself.
   - **Auto-update** (`now`): at the check that offers it, once downloaded and verified; choosing it
     installs an offer that is ready at once.
-  - Neither installs an update that adds anything, or one of an extension Google flags: those wait
-    for **Update to X**. Saved as `autoUpdate` (wait) and `autoUpdateNow` in
+  - Neither installs an update that adds anything, one whose listing names a kind of data the user
+    did not agree to or could not be read, or one of an extension Google flags: those wait for
+    **Update to X**. Saved as `autoUpdate` (wait) and `autoUpdateNow` in
     `extension-updates.json`; a file from before has only `autoUpdate`, read as `wait`.
 - **Google's verdicts** (`applyVerdicts`). The same answer carries Omaha attributes, acted on as
   Chrome does (`chrome/browser/extensions/omaha_attributes_handler.cc`, `ExtensionRegistrar`'s
@@ -224,6 +226,35 @@ the update asks for do.
   `windowControls.ts`, action `extension-notice`): an arrow with a blue dot, or a shield with a red
   dot when Google flagged something; its tooltip counts both. It opens `browser://extensions`,
   which lists those extensions first.
+
+### Data it handles (`extensionPrivacy.ts`, `privacyPractices.ts`)
+
+Chrome shows a listing's **Privacy practices** on the Web Store page and asks nothing about them;
+Sygn makes them part of the consent to install and to update. The listing
+(`chromewebstore.google.com/detail/<id>?hl=en`, through Node's `fetch`, without the profile's
+cookies, 10 s at most) is rendered on the server; its class names are generated, so
+`parsePrivacyPractices` goes by its English text: the developer's statement ("has disclosed that it
+will not collect or use your data", or "has disclosed the following information…"), the kinds of
+data after "… handles the following:" up to **See details**, and the list after "This developer
+declares that your data is". An ID the store does not have redirects to its front page: "not in the
+Web Store". A page where none of it is found (a listing taken down shows an empty shell), or where
+"handles the following" has no kind under it, reads as nothing, never as "collects nothing".
+
+- **Install.** `confirmInstall` reads the listing before its dialog, which then also shows the
+  statement, the kinds of data and the declarations, or that they could not be read. **Add
+  extension** agrees to them: `extension-privacy.json`, `{ id: { kind, handles, at } }`. Not read:
+  nothing is saved, and the first update asks.
+- **Update.** At every check, an offered update's listing is read again (`offer.practices`). The
+  kinds of data it names that the user did not agree to (`newlyHandled`; all of them when nothing was
+  agreed to, as for an extension installed before this) are `dataAdded`: the card says "Handles data
+  you did not agree to, its Web Store listing says: …", and Auto-update leaves it to **Update to X**,
+  as an update that adds permissions. So does a listing that could not be read (`dataError`). An
+  update installed, by hand or by itself, agrees to what its listing said at the last check.
+- **Limits.** The listing describes the extension as published now, not a given version, and is the
+  developer's own declaration, which Google does not verify. A listing in another layout or wording
+  (a redesign of the store) reads as nothing: updates then wait for the user, installs show "could
+  not be read". "has not provided any information" (a developer who disclosed nothing) is matched
+  as remembered, not seen on a live listing.
 
 ### Site access and the extension's menu (`extensionSiteAccess.ts`, `extensionMenu.ts`, `extensionVisibility.ts`)
 
@@ -431,6 +462,8 @@ What the extension's menu sets is set here too, for extensions on or off:
 - In **Details**, **Search results** (only for an extension whose content scripts reach such a page):
   Allow on search results pages of the built-in engines, off by default (see Search results pages
   below).
+- In **Details**, **Data it handles**: what the user agreed to and when, "None, its developer says", or
+  "Not agreed to yet" (see Data it handles). An offered update lists the kinds of data not agreed to.
 - In **Details**, **Private windows**: Allow in private windows, off by default (see Private windows).
 - In **Details**, **File URLs** (only for an extension that asks for `file:` or `<all_urls>`): Allow
   access to file URLs, off by default (see File URLs under Permissions).
@@ -518,6 +551,7 @@ Tested 2026-12-16 and 2026-12-17 on Electron 45.8.0, macOS, built app, isolated 
 | Search results pages (2026-12-29; `tests/e2e/extensionControls.test.ts`, a probe with a content script on `*://www.google.com/*`, `www.google.com` mapped to the test server with `--host-resolver-rules`, plain HTTP, macOS) | ✅ by default its `exclude_globs` had the results globs, its other script on 127.0.0.1 none; the script ran on `www.google.com/p/about`, not on `/search?q=…`. Allowed: `manifest.json` equal to the published one, the kept copy gone, the script ran on `/search?q=…`; closed again, it did not. Not tried: real Google over HTTPS, the other engines, an extension with `<all_urls>` scripts, Windows/Linux |
 | Ask and day grants (2026-12-29; `tests/e2e/extensionControls.test.ts`, the probe asking for 127.0.0.1 and `www.google.com`, macOS) | ✅ Ask set on the page: `host_permissions: []`. A tab on 127.0.0.1 in front → the question "E2E Controls Probe wants to read and change 127.0.0.1"; For a Day (a synthetic click on its button) → a day grant ending 24 h later, the page loaded again and the content script ran, Ask kept. On google.com: Not Now → the question gone, none on the next google.com page. A grant written to end 5 s after the start: allowed at the start, then dropped and the manifest narrowed again, the file left with `{ sites: [], ask: true }`. Looked at in a capture: the question with its three buttons, the page's card. Not tried: the menu's new items (clicked), Always, the 20 s timeout, two extensions asking at once, Windows/Linux |
 | File URLs (2026-12-29; `tests/e2e/extensionControls.test.ts`, the probe with a content script on `file:///*`, macOS) | ✅ off by default: its script did not run on a local `file://` page. Allowed on the page: `extension-permissions.json` `{ id: { fileAccess: true } }`, the script ran on a new `file://` tab; `browser://extensions` was `sygn-app://app/index.html#/extensions` and the overlay `sygn-app://app/index.html`, the script in neither. Off again: it did not run. Not tried: a real extension (a PDF viewer, a JSON viewer), `<all_urls>` host access to files through `fetch`, Windows/Linux |
+| Privacy practices from the Web Store (2026-12-29; `tests/unit/privacyPractices.test.ts`, and `parsePrivacyPractices` run in Node over live listings fetched as `fetchPrivacyPractices` does) | ✅ uBlock Origin Lite, Dark Reader, `hfjbmagddngcpeloejdejnfgbamkjaeg`: `none`, three declarations; Grammarly: `some`, 5 kinds (Personally identifiable information, Personal communications, Location, User activity, Website content); Honey: 6 kinds; Google Translate: 3. An ID not in the store: redirected to the front page, refused. uBlock Origin (MV2, taken down): an empty page, nothing read. Each answered in 0.2–0.5 s. Not tried: the install dialog and an update offer in the app (both need the real Web Store), a listing with "has not provided any information", Windows/Linux |
 | Private windows (2026-12-29; `tests/e2e/extensionControls.test.ts`, the probe with `storage`, a content script on 127.0.0.1 and an action, macOS) | ✅ not allowed: a private window's session in memory (`getStoragePath()` `null`), its content script did not run in a private tab, the overlay got `null` and no extensions, the strip's icons hidden. Allowed on the page: `extension-permissions.json` `{ id: { privateWindows: true } }`; the window already open stayed without; the next private window's session was under `Partitions/sygn-private-<n>`, the copy loaded there and its content script ran in a private tab. Storage: the profile's copy set `x = 1`, the private copy read nothing, then kept its own `x`. The overlay got `persist:sygn-private-<n>` and the probe, the strip showed one icon. Taken back: the copy left the open private window; given again, it came back. The last window closed: the folder deleted. A folder `Partitions/sygn-private-7` left before a restart: gone after it. Not tried: a popup or a click in a private window, `tabs.create` from a copy, keys, context menu items, a real extension, an update while a private window is open, Windows/Linux |
 | Raindrop.io 6.8.7 `rd` (same profile, not signed in to Raindrop) | ✅ `chrome.omnibox` present, its default suggestion "Search" shown; Enter from ⌘L on `browser://home` → `newForegroundTab`, Raindrop opened `app.raindrop.io/…/sygn%20test` (its login page here). Its suggestions (bookmarks found by its server) not seen: without an account its `onInputChanged` never calls `suggest` |
 | `action.setIcon` with `runtime.getURL()` paths (Web Scrobbler's state icons) | ❌ before `extensionIcons.ts`: `crx://extension-icon` answered 200 with 0 bytes, a broken image in the title bar that never changed; ✅ after: paths stored as `/icons/action_playing_*.png`, a 38 × 38 PNG served and drawn by the title bar strip |
